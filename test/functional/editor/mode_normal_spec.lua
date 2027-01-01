@@ -89,4 +89,28 @@ describe('Normal mode', function()
     eq({ 'b' }, fn.getreg('"', 1, 1))
     eq({ 0, 1, 2, 0 }, fn.getpos("']"))
   end)
+
+  it('shows the completed motion if a callback fills the frame budget', function()
+    local screen = Screen.new(40, 10)
+    fn.setline(1, fn.range(1, 10))
+    screen:expect({ any = '%^1 +' })
+
+    -- Even if a callback flushes early, the updated cursor must reach the UI.
+    n.exec_lua(function()
+      vim.api.nvim_create_autocmd('CursorMoved', {
+        once = true,
+        callback = function()
+          vim.uv.sleep(20)
+          vim.api.nvim__redraw({ flush = true })
+        end,
+      })
+    end)
+    feed('jjj')
+    local seen = false
+    screen:expect(function()
+      seen = seen or screen._cursor.row == 2
+      eq(true, seen)
+      eq(4, screen._cursor.row)
+    end)
+  end)
 end)

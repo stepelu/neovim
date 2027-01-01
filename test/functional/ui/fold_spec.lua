@@ -129,6 +129,7 @@ describe('folded lines', function()
         end
       end
 
+      local below = screen:get_snapshot().grid
       feed('k')
 
       if multigrid then
@@ -180,11 +181,16 @@ describe('folded lines', function()
       end
 
       -- CursorLine is applied correctly with screenrow motions #22232
-      feed('jgk')
-      screen:expect_unchanged()
+      local folded = screen:get_snapshot().grid
+      feed('j')
+      screen:expect(below)
+      feed('gk')
+      screen:expect(folded)
       -- CursorLine is applied correctly when closing a fold when cursor is not at fold start
-      feed('zo4Gzc')
-      screen:expect_unchanged()
+      feed('zo4G')
+      screen:expect({ any = '%^an exhausted developer' })
+      feed('zc')
+      screen:expect(folded)
       command('set cursorlineopt=line')
 
       if multigrid then

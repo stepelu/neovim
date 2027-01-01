@@ -38,6 +38,7 @@
 #include "nvim/os/os.h"
 #include "nvim/os/os_defs.h"
 #include "nvim/os/time.h"
+#include "nvim/profile.h"
 #include "nvim/state_defs.h"
 #include "nvim/strings.h"
 #include "nvim/ui.h"
@@ -62,6 +63,7 @@ static size_t ui_count = 0;
 static int ui_mode_idx = SHAPE_IDX_N;
 static int cursor_row = 0, cursor_col = 0;
 static bool pending_cursor_update = false;
+static proftime_T frame_deadline = 0;
 static int busy = 0;
 static bool pending_mode_info_update = false;
 static bool pending_mode_update = false;
@@ -547,8 +549,19 @@ int ui_current_col(void)
   return cursor_col;
 }
 
+/// Start timing a frame on demand. Ordinary UI flushes reset the budget,
+/// including those before waiting for input.
+proftime_T ui_frame_deadline(void)
+{
+  if (!frame_deadline) {
+    frame_deadline = profile_setlimit(8);  // ~120 Hz.
+  }
+  return frame_deadline;
+}
+
 void ui_flush(void)
 {
+  frame_deadline = 0;
   assert(!ui_client_channel_id);
   if (!ui_active()) {
     return;

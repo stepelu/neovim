@@ -3671,8 +3671,11 @@ describe('extmark decorations', function()
                                                           |
       ]],
     })
-    feed('kjj')
-    screen:expect_unchanged()
+    local hidden = screen:get_snapshot().grid
+    feed('k')
+    screen:expect({ any = '%^for _,item' })
+    feed('jj')
+    screen:expect(hidden)
     api.nvim_buf_set_extmark(0, ns, 4, 0, { conceal_lines = '' })
     feed('kjjjC')
     screen:expect({

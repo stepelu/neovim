@@ -1429,6 +1429,9 @@ static int normal_check(VimState *state)
     update_topline(curwin);
     validate_cursor(curwin);
 
+    // Include callbacks and drawing when input keeps the main loop busy.
+    const proftime_T deadline = reg_executing || !ui_active() ? 0 : ui_frame_deadline();
+
     normal_check_cursor_moved(s);
     normal_check_text_changed(s);
     normal_check_window_scrolled(s);
@@ -1451,6 +1454,11 @@ static int normal_check(VimState *state)
     normal_check_folds(s);
     normal_redraw(s);
     do_redraw = false;
+
+    if (profile_passed_limit(deadline) && redrawing()) {
+      ui_flush();
+      ui_frame_deadline();  // Include the next command unless we wait for input.
+    }
 
     // Now that we have drawn the first screen all the startup stuff
     // has been done, close any file for startup messages.
