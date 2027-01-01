@@ -591,7 +591,7 @@ void ui_comp_raw_line(Integer grid, Integer row, Integer startcol, Integer endco
     endcol = MIN(endcol, clearcol);
   }
 
-  bool covered = curgrid_covered_above((int)row, (int)row, (int)startcol, (int)clearcol);
+  bool covered = curgrid_covered_above((int)row, (int)row + 1, (int)startcol, (int)clearcol);
   // TODO(bfredl): eventually should just fix compose_line to respect clearing
   // and optimize it for uncovered lines.
   if (flags & kLineFlagInvalid || covered || curgrid->blending) {
@@ -659,7 +659,7 @@ void ui_comp_msg_set_pos(Integer grid, Integer row, Boolean scrolled, String sep
   msg_was_scrolled = scrolled;
 }
 
-/// check if curgrid is covered by any other grid within the rectangle
+/// Does a grid above curgrid overlap [top, bot) x [left, right)?
 static bool curgrid_covered_above(int top, int bot, int left, int right)
 {
   // check all layers above curgrid. if any intersect with the given rectangle, then consider the
@@ -667,11 +667,12 @@ static bool curgrid_covered_above(int top, int bot, int left, int right)
   for (size_t i = curgrid->comp_index + 1; i < kv_size(layers); i++) {
     ScreenGrid *g = kv_A(layers, i);
     int grid_top = g->comp_row - (g == &msg_grid && msg_was_scrolled ? 1 : 0);
-    int grid_bot = g->comp_row + g->comp_height - 1;
+    int grid_bot = g->comp_row + g->comp_height;
     int grid_left = g->comp_col;
-    int grid_right = g->comp_col + g->comp_width - 1;
+    int grid_right = g->comp_col + g->comp_width;
 
-    if (right >= grid_left && left <= grid_right && bot >= grid_top && top <= grid_bot) {
+    if (MAX(left, grid_left) < MIN(right, grid_right)
+        && MAX(top, grid_top) < MIN(bot, grid_bot)) {
       return true;
     }
   }

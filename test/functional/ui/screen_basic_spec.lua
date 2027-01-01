@@ -395,6 +395,22 @@ local function screen_tests(linegrid)
     end)
   end)
 
+  it('can scroll a window immediately above the command line', function()
+    command('set laststatus=0 scrolloff=0')
+    fn.setline(1, fn.range(1, 30))
+    screen:expect({ any = '%^1 +' })
+
+    local scrolled = false
+    local original = screen._handle_grid_scroll
+    screen._handle_grid_scroll = function(...)
+      scrolled = true
+      return original(...)
+    end
+    feed('<C-E>')
+    screen:expect({ any = '%^2 +' })
+    eq(true, scrolled)
+  end)
+
   describe('scrolling and clearing', function()
     before_each(function()
       insert([[
