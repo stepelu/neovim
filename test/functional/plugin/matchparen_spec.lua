@@ -42,6 +42,30 @@ describe('matchparen', function()
     ]])
   end)
 
+  it('searches at the cursor without invalidating the window', function()
+    n.fn.setline(1, { '(x)', 'unchanged' })
+    local view = n.fn.winsaveview()
+    local result = n.exec_lua(function()
+      local drawn = false
+      vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace('test'), {
+        on_range = function(_, _, _, row)
+          drawn = drawn or row == 1
+        end,
+      })
+      vim.cmd('redraw!')
+      drawn = false
+      local other = require('nvim.match').get({ 1, 0 })
+      vim.cmd.redraw()
+      return { other, drawn }
+    end)
+    eq({ { 1, 2 }, false }, result)
+    eq(view, n.fn.winsaveview())
+
+    -- Starting away from the cursor still needs to restore the view.
+    eq({ 1, 0 }, n.exec_lua("return require('nvim.match').get({ 1, 2 })"))
+    eq(view, n.fn.winsaveview())
+  end)
+
   it(':NoMatchParen, :DoMatchParen', function()
     api.nvim_buf_set_lines(0, 0, -1, false, { '(a)' })
     command('split')

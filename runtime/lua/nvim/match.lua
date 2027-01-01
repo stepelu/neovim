@@ -92,8 +92,14 @@ function M.get(pos, opts)
         return other[1] >= top and other[1] <= bot and other
       end
 
-      local view = fn.winsaveview()
-      fn.cursor(pos[1], col)
+      -- Restoring the view invalidates the whole window. Only move for an
+      -- off-cursor search, e.g. the previous character in Insert mode.
+      local cursor = api.nvim_win_get_cursor(0)
+      local view
+      if pos[1] ~= cursor[1] or pos[2] ~= cursor[2] then
+        view = fn.winsaveview()
+        fn.cursor(pos[1], col)
+      end
       local names = names_at_cursor()
       local skip = '' ---@type string|fun(): boolean
       -- Allow matching within a string or comment when the cursor starts there.
@@ -107,12 +113,14 @@ function M.get(pos, opts)
         '\\V' .. open,
         '',
         '\\V' .. close,
-        char == open and 'W' or 'bW',
+        char == open and 'nW' or 'nbW',
         skip,
         char == open and bot or top,
         opts.timeout or 0
       )
-      fn.winrestview(view)
+      if view then
+        fn.winrestview(view)
+      end
       if not ok then
         error(found, 0)
       end
