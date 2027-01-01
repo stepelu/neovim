@@ -21,6 +21,197 @@ describe('smoothscroll', function()
     screen = Screen.new(40, 12)
   end)
 
+  it('redraws a clipped top line restored by scrolloff after <PageDown>', function()
+    command('set smoothscroll scrolloff=2')
+    fn.setline(1, { 'first' .. ('a'):rep(40), 'second', 'third', 'fourth' })
+    command('3,4fold')
+    feed('2G<C-E>')
+    screen:expect({ any = '{1:<<<}aa' })
+
+    -- Paging to the final fold brings the whole first line back into view.
+    feed('<PageDown>')
+    screen:expect({ any = 'firstaaa' })
+  end)
+
+  it('keeps the first lines below a fold in a scroll-bound window', function()
+    screen:try_resize(41, 12)
+    command('set smoothscroll scrolloff=0 laststatus=0')
+    fn.setline(1, fn.range(1, 8))
+    fn.setline(1, ('a'):rep(141))
+    fn.setline(3, ('c'):rep(21))
+    fn.setline(9, { 'one', 'two', ('k'):rep(61), ('l'):rep(21), ('m'):rep(21), ('n'):rep(41) })
+    command('1,8fold')
+    command('vsplit | windo set scrollbind | wincmd t')
+    screen:expect({ any = 'two' })
+    feed('6j')
+    screen:expect({ any = 'kkkkk│two' })
+  end)
+
+  local function decorate_on_scroll(trigger, target, mark)
+    n.exec_lua(function(first, line, opts)
+      local ns = vim.api.nvim_create_namespace('notes')
+      local armed = false
+      vim.api.nvim_set_decoration_provider(ns, {
+        on_range = function(_, _, buf, row)
+          if armed and row == first then
+            armed = false
+            vim.api.nvim_buf_set_extmark(buf, ns, line, 0, opts)
+          end
+        end,
+      })
+      vim.cmd('redraw!')
+      armed = true
+    end, trigger, target, mark)
+  end
+
+  it('repaints rows displaced by inline text added while scrolling', function()
+    screen:try_resize(20, 10)
+    command('set smoothscroll scrolloff=0')
+    fn.setline(1, fn.range(1, 40))
+    fn.setline(2, ('A'):rep(28))
+    command('normal! 4Gzt')
+    decorate_on_scroll(2, 2, {
+      virt_text = { { ('!'):rep(22) } },
+      virt_text_pos = 'inline',
+    })
+    feed('2<C-Y>')
+    eq('4', fn.screenstring(4, 1))
+  end)
+
+  it('repaints below the old cursor line when conceal makes it shorter', function()
+    screen:try_resize(20, 10)
+    command('set smoothscroll scrolloff=0 laststatus=0 conceallevel=2')
+    fn.setline(1, fn.range(1, 28))
+    fn.setline(7, ('y'):rep(25))
+    fn.setline(11, '11_' .. ('x'):rep(21))
+    fn.setline(13, ('a'):rep(43))
+    api.nvim_buf_set_extmark(0, api.nvim_create_namespace('test'), 10, 3, {
+      end_col = 24,
+      conceal = '',
+    })
+    command('normal! 9Gzt11G')
+    screen:expect({ any = 'xxxx ' })
+    feed('<C-U>')
+    eq('1', fn.screenstring(8, 1))
+    eq('2', fn.screenstring(8, 2))
+  end)
+
+  it('repaints the bottom if a line also shrinks while scrolling', function()
+    screen:try_resize(20, 10)
+    command('set smoothscroll scrolloff=0 laststatus=0 display=lastline')
+    fn.setline(1, fn.range(1, 40))
+    fn.setline(1, ('a'):rep(25))
+    fn.setline(4, ('b'):rep(25))
+    local ns = api.nvim_create_namespace('notes')
+    api.nvim_buf_set_extmark(0, ns, 1, 0, {
+      virt_text = { { ('!'):rep(21) } },
+      virt_text_pos = 'inline',
+    })
+    screen:expect({ any = '!!!!!' })
+    command(('autocmd WinScrolled * ++once call nvim_buf_clear_namespace(0, %d, 0, -1)'):format(ns))
+    feed('<C-E>')
+    eq('7', fn.screenstring(8, 1))
+  end)
+
+  it('redraws a cached line invalidated by WinScrolled', function()
+    screen:try_resize(20, 10)
+    command('set smoothscroll scrolloff=0 laststatus=0')
+    fn.setline(1, fn.range(1, 28))
+    fn.setline(1, ('a'):rep(25))
+    fn.setline(10, ('z'):rep(30))
+    command('normal! 2Gzt')
+    screen:expect({ any = '%^2 +' })
+    exec([=[
+      let ns = nvim_create_namespace('notes')
+      autocmd WinScrolled * ++once call nvim_buf_set_extmark(0, ns, 8, 0,
+            \ #{virt_text: [['!']], virt_text_pos: 'inline'})
+    ]=])
+    feed('<C-Y>')
+    eq('!', fn.screenstring(9, 1))
+  end)
+
+  it('clears the old last row if a provider hides a whole line', function()
+    screen:try_resize(20, 10)
+    command('set smoothscroll scrolloff=0 laststatus=0 conceallevel=2 concealcursor=n')
+    fn.setline(1, fn.range(1, 6))
+    fn.setline(1, ('a'):rep(40))
+    screen:expect({ any = '%^aaaa' })
+    decorate_on_scroll(0, 5, { conceal_lines = '' })
+    eq('6', fn.screenstring(7, 1))
+    feed('<C-E>')
+    eq('~', fn.screenstring(6, 1))
+  end)
+
+  it('clears rows below a last line shortened by conceal', function()
+    screen:try_resize(20, 10)
+    command('set smoothscroll scrolloff=0 laststatus=0 conceallevel=2')
+    fn.setline(1, fn.range(1, 7))
+    fn.setline(1, ('a'):rep(25))
+    fn.setline(7, ('z'):rep(61))
+    feed('2G')
+    screen:expect({ any = 'zzzzz' })
+    exec([=[
+      let ns = nvim_create_namespace('notes')
+      autocmd WinScrolled * ++once call nvim_buf_set_extmark(0, ns, 6, 0, #{end_col: 61, conceal: ''})
+    ]=])
+    feed('<C-E>')
+    eq('~', fn.screenstring(8, 1))
+  end)
+
+  it('updates a Visual block when a provider adds inline text during scrolling', function()
+    screen:try_resize(20, 16)
+    command('set smoothscroll startofline scrolloff=0 laststatus=0')
+    fn.setline(1, fn['repeat']({ 'abcdef' }, 30))
+    fn.setline(1, ('a'):rep(25))
+    fn.setline(4, ('b'):rep(25))
+    feed('2Gzt11G0<C-V>4k3l')
+    screen:expect({ any = '{17:abcd}ef' })
+    n.exec_lua(function()
+      local ns = vim.api.nvim_create_namespace('notes')
+      local added = false
+      vim.api.nvim_set_decoration_provider(ns, {
+        on_win = function(_, _, buf)
+          if not added and vim.fn.line('.') == 5 then
+            added = true
+            for row = 3, 4 do
+              vim.api.nvim_buf_set_extmark(buf, ns, row, 0, {
+                virt_text = { { '!' } },
+                virt_text_pos = 'inline',
+              })
+            end
+          end
+        end,
+      })
+    end)
+
+    -- The entire block shrinks to two cells, including the inline text.
+    feed('2<C-U>')
+    t.neq(0, fn.screenattr(13, 2))
+    eq(0, fn.screenattr(13, 3))
+    -- The next motion must use the column after the inline text appeared.
+    feed('j')
+    eq({ 6, 1 }, api.nvim_win_get_cursor(0))
+  end)
+
+  it('uses the new bottom line when a partially visible line is concealed', function()
+    screen:try_resize(20, 11)
+    command(
+      'set nosmoothscroll scrolloff=0 laststatus=0 display=truncate conceallevel=2 concealcursor=n'
+    )
+    fn.setline(1, fn.range(1, 30))
+    fn.setline(11, ('a'):rep(61))
+    command('normal! 6Gzt')
+    screen:expect({ any = 'aaaaa' })
+    exec([=[
+      let ns = nvim_create_namespace('notes')
+      autocmd WinScrolled * ++once call nvim_buf_set_extmark(0, ns, 10, 0, #{end_col: 61, conceal: ''})
+    ]=])
+    -- Hiding three wrapped rows brings lines 12 and 13 into view.
+    feed('2<C-Y>Lx')
+    eq('3', fn.getline(13))
+    eq('1', fn.screenstring(9, 1))
+  end)
+
   -- oldtest: Test_CtrlE_CtrlY_stop_at_end()
   it('disabled does not break <C-E> and <C-Y> stop at end', function()
     exec([[

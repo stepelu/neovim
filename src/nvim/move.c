@@ -112,7 +112,7 @@ static void comp_botline(win_T *wp)
   bool use_cache = redrawing()
                    && !wp->w_buffer->b_mod_set
                    && dollar_vcol == -1
-                   && wp->w_skipcol == 0
+                   && wp->w_skipcol == 0 && !wp->w_redr_clipped
                    && !win_may_fill(wp)
                    && wp->w_lines_valid > 0
                    && wp->w_lines[0].wl_lnum <= wp->w_topline;
@@ -782,6 +782,7 @@ static void curs_rows(win_T *wp)
 {
   // Check if wp->w_lines[].wl_size is invalid
   bool all_invalid = (!redrawing()
+                      || wp->w_redr_clipped
                       || wp->w_lines_valid == 0
                       || wp->w_lines[0].wl_lnum > wp->w_topline);
   int i = 0;
@@ -1478,6 +1479,15 @@ void scroll_redraw(int up, linenr_T count)
   redraw_later(curwin, UPD_VALID);
 }
 
+/// Keep the displayed heights for win_update(), but don't use a clipped
+/// line's old height to position the cursor before the next redraw.
+static void redraw_clipped_topline(win_T *wp)
+{
+  wp->w_redr_clipped = true;
+  wp->w_redr_status = true;
+  redraw_later(wp, UPD_VALID);
+}
+
 /// Scroll a window down by "line_count" logical lines.  "CTRL-Y"
 ///
 /// @param line_count number of lines to scroll
@@ -1511,7 +1521,7 @@ bool scrolldown(win_T *wp, linenr_T line_count, int byfold)
       } else {
         wp->w_skipcol -= width1;
       }
-      redraw_later(wp, UPD_NOT_VALID);
+      redraw_clipped_topline(wp);
       done++;
     } else if (can_fill) {
       wp->w_topfill++;
@@ -1541,7 +1551,7 @@ bool scrolldown(win_T *wp, linenr_T line_count, int byfold)
           if (size > width1) {
             wp->w_skipcol = width1;
             size -= width1;
-            redraw_later(wp, UPD_NOT_VALID);
+            redraw_clipped_topline(wp);
           }
           while (size > width2) {
             wp->w_skipcol += width2;
@@ -1692,9 +1702,7 @@ bool scrollup(win_T *wp, linenr_T line_count, bool byfold)
     }
 
     if (prev_skipcol > 0 || wp->w_skipcol > 0) {
-      // need to redraw more, because wl_size of the (new) topline may
-      // now be invalid
-      redraw_later(wp, UPD_NOT_VALID);
+      redraw_clipped_topline(wp);
     }
   } else {
     wp->w_topline += line_count;

@@ -650,7 +650,9 @@ int update_screen(void)
     curwin->w_redr_type = UPD_NOT_VALID;
   }
 
-  if (curwin->w_redr_type == UPD_INVERTED) {
+  // After clipping changes, let providers update the layout before computing
+  // the preferred column, as for a full redraw.
+  if (curwin->w_redr_type == UPD_INVERTED && !curwin->w_redr_clipped) {
     // Update w_curswant so that the end of Visual selection is correct.
     update_curswant();
   }
@@ -1443,25 +1445,33 @@ static void win_redr_init(win_T *wp)
 ///                  4. if scrolled up, update lines at the bottom.
 /// This results in three areas that may need updating:
 /// top: from first row to top_end (when scrolled down)
-/// mid: from mid_start to mid_end (update inversion or changed text)
+/// mid: changed text and lines in the Visual area
 /// bot: from bot_start to last row (when scrolled up)
 static void win_update(win_T *wp)
 {
+  const int save_got_int = got_int;
+  const int nrwidth_before = wp->w_nrwidth;
+  proftime_T syntax_tm = profile_setlimit(p_rdt);
+
+retry:
   // Return early when the windows would overflow the shrunk terminal window
   // avoiding invalid drawing an assert failure
   if (wp->w_grid.target == &default_grid && wp->w_wincol >= Columns) {
     return;
   }
 
+  if (wp->w_redr_type >= UPD_NOT_VALID) {
+    wp->w_redr_status = true;
+    wp->w_lines_valid = 0;
+  }
+
   int top_end = 0;              // Below last row of the top area that needs
                                 // updating.  0 when no top area updating.
-  int mid_start = 999;          // first row of the mid area that needs
-                                // updating.  999 when no mid area updating.
-  int mid_end = 0;              // Below last row of the mid area that needs
-                                // updating.  0 when no mid area updating.
+  bool redraw_all = false;
+  int cached_idx = 0;           // first entry eligible for reuse in w_lines[]
+  int cached_row = 0;           // screen row where that entry was placed
   int bot_start = 999;          // first row of the bot area that needs
                                 // updating.  999 when no bot area updating
-  bool scrolled_down = false;   // true when scrolled down when w_topline got smaller a bit
   bool scrolled_for_mod = false;  // true after scrolling for changed lines
   bool top_to_mod = false;      // redraw above mod_top
 
@@ -1480,13 +1490,6 @@ static void win_update(win_T *wp)
   linenr_T syntax_last_parsed = 0;              // last parsed text line
   linenr_T mod_top = 0;
   linenr_T mod_bot = 0;
-
-  int type = wp->w_redr_type;
-
-  if (type >= UPD_NOT_VALID) {
-    wp->w_redr_status = true;
-    wp->w_lines_valid = 0;
-  }
 
   // Window is zero-height: Only need to draw the separator
   if (wp->w_view_height == 0) {
@@ -1509,10 +1512,7 @@ static void win_update(win_T *wp)
   buf_T *buf = wp->w_buffer;
 
   // reset got_int, otherwise regexp won't work
-  int save_got_int = got_int;
   got_int = 0;
-  // Set the time limit to 'redrawtime'.
-  proftime_T syntax_tm = profile_setlimit(p_rdt);
   syn_set_timeout(&syntax_tm);
 
   win_extmark_arr.size = 0;
@@ -1540,7 +1540,7 @@ static void win_update(win_T *wp)
 
   // Validate w_virtcol here as it can change the redraw type.
   validate_virtcol(wp);
-  type = wp->w_redr_type;
+  int type = wp->w_redr_type;
 
   // Make sure skipcol is valid, it depends on various options, the window width and the topline's
   // displayed size (e.g. after a conceal mark or 'conceallevel' change).
@@ -1567,7 +1567,6 @@ static void win_update(win_T *wp)
     wp->w_skipcol = 0;
   }
 
-  const int nrwidth_before = wp->w_nrwidth;
   int nrwidth_new = (wp->w_p_nu || wp->w_p_rnu || *wp->w_p_stc) ? number_width(wp) : 0;
   // Force redraw when width of 'number' or 'relativenumber' column changes.
   if (wp->w_nrwidth != nrwidth_new) {
@@ -1716,6 +1715,13 @@ static void win_update(win_T *wp)
     hasFolding(wp, topline_conceal, NULL, &topline_conceal);
   }
 
+  // Check at redraw time: a provider or WinScrolled may have added filler
+  // rows since the scroll. Their offsets are independent of clipped text.
+  if (wp->w_redr_clipped && (win_may_fill(wp) || wp->w_view_width <= win_col_off(wp))) {
+    type = UPD_NOT_VALID;
+    wp->w_lines_valid = 0;
+  }
+
   // If there are no changes on the screen that require a complete redraw,
   // handle three cases:
   // 1: we are off the top of the screen by a few lines: scroll down
@@ -1752,22 +1758,32 @@ static void win_update(win_T *wp)
         j = wp->w_lines[0].wl_lnum - wp->w_topline;
       }
       if (j < wp->w_view_height - 2) {               // not too far off
-        int i = plines_m_win(wp, wp->w_topline, wp->w_lines[0].wl_lnum - 1, wp->w_view_height);
-        // insert extra lines for previously invisible filler lines
-        if (wp->w_lines[0].wl_lnum != wp->w_topline) {
-          i += win_get_fill(wp, wp->w_lines[0].wl_lnum) - wp->w_old_topfill;
+        linenr_T first = wp->w_topline;
+        int i = 0;
+        if (wp->w_skipcol > 0) {
+          i = plines_correct_topline(wp, first, &first, true, NULL);
+          first++;
         }
-        if (i != 0 && i < wp->w_view_height - 2) {  // less than a screen off
+        // The old top line may have been clipped. Measure it in full and
+        // subtract the part already on screen.
+        const wline_T *old_top = &wp->w_lines[0];
+        const bool restore = j > 0 && (wp->w_redr_clipped
+                                       || win_get_fill(wp, old_top->wl_lnum) > wp->w_old_topfill);
+        const linenr_T last = restore ? old_top->wl_lastlnum : old_top->wl_lnum - 1;
+        const int old_rows = restore ? old_top->wl_size : 0;
+        i += plines_m_win(wp, first, last, wp->w_view_height + old_rows) - old_rows;
+        // We redraw the restored line itself. Only move rows below it.
+        if (i > 0 && i < wp->w_view_height - 2 && (!restore || wp->w_lines_valid > 1)) {
           // Try to insert the correct number of lines.
           // If not the last window, delete the lines at the bottom.
           // win_ins_lines may fail when the terminal can't do it.
           win_scroll_lines(wp, 0, i);
           bot_scroll_start = 0;
           if (wp->w_lines_valid != 0) {
-            // Need to update rows that are new, stop at the
-            // first one that scrolled down.
+            // Include the old top line if we restored part of it.
+            cached_idx = j + (int)restore;
+            cached_row = i + old_rows;
             top_end = i;
-            scrolled_down = true;
 
             // Move the entries that were scrolled, disable
             // the entries for the lines to be redrawn.
@@ -1783,10 +1799,10 @@ static void win_update(win_T *wp)
             }
           }
         } else {
-          mid_start = 0;  // redraw all lines
+          redraw_all = true;
         }
       } else {
-        mid_start = 0;  // redraw all lines
+        redraw_all = true;
       }
     } else {
       // New topline is at or below old topline: May scroll up.
@@ -1807,7 +1823,7 @@ static void win_update(win_T *wp)
       if (j == -1) {
         // if wp->w_topline is not in wp->w_lines[].wl_lnum redraw all
         // lines
-        mid_start = 0;
+        redraw_all = true;
       } else {
         // Try to delete the correct number of lines.
         // wp->w_topline is at wp->w_lines[i].wl_lnum.
@@ -1821,12 +1837,25 @@ static void win_update(win_T *wp)
         }
         // ... but don't delete new filler lines.
         row -= wp->w_topfill;
-        if (row > 0) {
-          win_scroll_lines(wp, 0, -row);
-          bot_start = wp->w_view_height - row;
-          bot_scroll_start = bot_start;
+        if (wp->w_redr_clipped && (j == 0 || wp->w_skipcol > 0)) {
+          // The rows below the top line move by its change in visible height.
+          const int height = plines_correct_topline(wp, wp->w_topline, NULL, true, NULL);
+          if (height > 0 && j + 1 < wp->w_lines_valid) {
+            row += wp->w_lines[j].wl_size - height;
+            wp->w_lines[j].wl_size = (uint16_t)height;
+            top_end = MAX(top_end, 1);
+          } else {
+            redraw_all = true;  // no cached rows below the clipped line
+          }
         }
-        if ((row == 0 || bot_start < 999) && wp->w_lines_valid != 0) {
+        if (abs(row) >= wp->w_view_height) {
+          redraw_all = true;
+        }
+        if (!redraw_all && wp->w_lines_valid != 0) {
+          if (row != 0) {
+            win_scroll_lines(wp, 0, -row);
+            bot_scroll_start = row > 0 ? wp->w_view_height - row : 0;
+          }
           // Skip the lines (below the deleted lines) that are still
           // valid and don't need redrawing.    Copy their info
           // upwards, to compensate for the deleted lines.  Set
@@ -1860,25 +1889,21 @@ static void win_update(win_T *wp)
         }
       }
     }
-
-    // When starting redraw in the first line, redraw all lines.
-    if (mid_start == 0) {
-      mid_end = wp->w_view_height;
-    }
   } else {
     // Not UPD_VALID or UPD_INVERTED: redraw all lines.
-    mid_start = 0;
-    mid_end = wp->w_view_height;
+    redraw_all = true;
   }
 
   if (type == UPD_SOME_VALID) {
     // UPD_SOME_VALID: redraw all lines.
-    mid_start = 0;
-    mid_end = wp->w_view_height;
+    redraw_all = true;
     type = UPD_NOT_VALID;
   }
 
-  // check if we are updating or removing the inverted part
+  // Keep the Visual range in buffer lines. Invalidating a wrapped line can
+  // change the screen rows of the selection while drawing.
+  linenr_T visual_start = 0;
+  linenr_T visual_end = 0;
   if ((Visual.active && buf == curwin->w_buffer)
       || (wp->w_old_cursor_lnum != 0 && type != UPD_NOT_VALID)) {
     linenr_T from, to;
@@ -1975,58 +2000,8 @@ static void win_update(win_T *wp)
       }
     }
 
-    // There is no need to update lines above the top of the window.
-    from = MAX(from, wp->w_topline);
-
-    // If we know the value of w_botline, use it to restrict the update to
-    // the lines that are visible in the window.
-    // Note: w_botline may be partially visible or completely invisible.
-    if (wp->w_valid & VALID_BOTLINE) {
-      from = MIN(from, wp->w_botline);
-      to = MIN(to, wp->w_botline);
-    }
-
-    // Find the minimal part to be updated.
-    // Watch out for scrolling that made entries in w_lines[] invalid.
-    // E.g., CTRL-U makes the first half of w_lines[] invalid and sets
-    // top_end; need to redraw from top_end to the "to" line.
-    // A middle mouse click with a Visual selection may change the text
-    // above the Visual area and reset wl_valid, do count these for
-    // mid_end (in srow).
-    if (mid_start > 0) {
-      linenr_T lnum = wp->w_topline;
-      int idx = 0;
-      int srow = 0;
-      if (scrolled_down) {
-        mid_start = top_end;
-      } else {
-        mid_start = 0;
-      }
-      while (lnum < from && idx < wp->w_lines_valid) {          // find start
-        if (wp->w_lines[idx].wl_valid) {
-          mid_start += wp->w_lines[idx].wl_size;
-        } else if (!scrolled_down) {
-          srow += wp->w_lines[idx].wl_size;
-        }
-        idx++;
-        if (idx < wp->w_lines_valid && wp->w_lines[idx].wl_valid) {
-          lnum = wp->w_lines[idx].wl_lnum;
-        } else {
-          lnum++;
-        }
-      }
-      srow += mid_start;
-      mid_end = wp->w_view_height;
-      for (; idx < wp->w_lines_valid; idx++) {                  // find end
-        if (wp->w_lines[idx].wl_valid
-            && wp->w_lines[idx].wl_lnum >= to + 1) {
-          // Only update until first row of this line
-          mid_end = srow;
-          break;
-        }
-        srow += wp->w_lines[idx].wl_size;
-      }
-    }
+    visual_start = from;
+    visual_end = to;
   }
 
   if (Visual.active && buf == curwin->w_buffer) {
@@ -2091,9 +2066,13 @@ static void win_update(win_T *wp)
     // already have been updated, we can't see where the syntax state is
     // the same again, just update until the end of the window.
     if (row < top_end
-        || (row >= mid_start && row < mid_end)
+        || redraw_all
         || top_to_mod
+        || idx < cached_idx
         || idx >= wp->w_lines_valid
+        || !wp->w_lines[idx].wl_valid
+        || wp->w_lines[idx].wl_lnum != lnum
+        || (lnum <= visual_end && wp->w_lines[idx].wl_lastlnum >= visual_start)
         || (row + wp->w_lines[idx].wl_size > bot_start)
         || (mod_top != 0
             && (lnum == mod_top
@@ -2140,7 +2119,7 @@ static void win_update(win_T *wp)
       // done above, but do scroll for changed lines below the top area.
       if (!scrolled_for_mod && mod_bot != MAXLNUM
           && lnum >= mod_top && lnum < MAX(mod_bot, mod_top + 1)
-          && (!scrolled_down || row >= top_end)) {
+          && idx >= cached_idx) {
         scrolled_for_mod = true;
 
         int old_cline_height = 0;
@@ -2204,6 +2183,8 @@ static void win_update(win_T *wp)
               break;
             }
           }
+          cached_idx = j;
+          cached_row = row + new_rows;
           int xtra_rows = new_rows - old_rows;
           if (xtra_rows < 0) {
             // May scroll text up.  If there is not enough
@@ -2214,7 +2195,8 @@ static void win_update(win_T *wp)
               mod_bot = MAXLNUM;
             } else {
               win_scroll_lines(wp, row, xtra_rows);
-              bot_start = wp->w_view_height + xtra_rows;
+              // Scrolling above may already have exposed rows at the bottom.
+              bot_start = MAX(row, MIN(bot_start, wp->w_view_height) + xtra_rows);
               bot_scroll_start = bot_start;
             }
           } else if (xtra_rows > 0) {
@@ -2350,6 +2332,11 @@ static void win_update(win_T *wp)
         break;
       }
       if (dollar_vcol == -1 || !is_curline) {
+        // Outside a measured block, the next row follows the old height.
+        if (idx >= cached_idx && idx < wp->w_lines_valid) {
+          cached_idx = idx + 1;
+          cached_row = srow + wp->w_lines[idx].wl_size;
+        }
         wp->w_lines[idx].wl_size = (uint16_t)(row - srow);
       }
       lnum = wp->w_lines[idx++].wl_lastlnum + 1;
@@ -2389,6 +2376,13 @@ redr_statuscol:
       continue;
     }
 
+    // If wrapping changed while drawing, the rows below are out of place.
+    // This includes the end-of-buffer markers after the last line.
+    if (idx == cached_idx && row != cached_row) {
+      bot_start = 0;
+      bot_scroll_start = 0;
+    }
+
     if (lnum > buf->b_ml.ml_line_count) {
       eof = true;
       break;
@@ -2396,20 +2390,34 @@ redr_statuscol:
   }
   // End of loop over all window lines.
 
+  if (syntax_last_parsed != 0 && syntax_present(wp)) {
+    syntax_end_parsing(wp, syntax_last_parsed + 1);
+  }
+
+  // A provider may invalidate the whole window after we have reused rows.
+  // Retry once with the new layout, within the same 'redrawtime' budget.
+  if (type < UPD_NOT_VALID && wp->w_redr_type >= UPD_NOT_VALID && !got_int) {
+    if (wp == curwin) {
+      update_topline(wp);
+    }
+    if (!got_int) {
+      // A resized window may return early on the next pass.
+      syn_set_timeout(NULL);
+      got_int = save_got_int;
+      goto retry;
+    }
+  }
+
   // Now that the window has been redrawn with the old and new cursor line,
   // update w_last_cursorline.
   wp->w_last_cursorline = wp->w_cursorline;
 
   wp->w_last_cursor_lnum_rnu = wp->w_p_rnu ? wp->w_cursor.lnum : 0;
 
-  wp->w_lines_valid = MAX(wp->w_lines_valid, idx);
+  // Entries pushed off the bottom no longer describe displayed rows.
+  wp->w_lines_valid = idx;
 
   wp->w_display_tick = display_tick;
-
-  // Let the syntax stuff know we stop parsing here.
-  if (syntax_last_parsed != 0 && syntax_present(wp)) {
-    syntax_end_parsing(wp, syntax_last_parsed + 1);
-  }
 
   const linenr_T old_botline = wp->w_botline;
 
@@ -2476,11 +2484,7 @@ redr_statuscol:
     // of the file.
     // TODO(bfredl): just keep track of the valid EOB area from last redraw?
     int lastline = bot_scroll_start;
-    if (mid_end >= row) {
-      lastline = MIN(lastline, mid_start);
-    }
-    // if (mod_bot > buf->b_ml.ml_line_count + 1) {
-    if (mod_bot > buf->b_ml.ml_line_count) {
+    if (redraw_all || mod_bot > buf->b_ml.ml_line_count) {
       lastline = 0;
     }
 
@@ -2502,6 +2506,7 @@ redr_statuscol:
                        && wp->w_lines[0].wl_lnum != wp->w_topline)
                       ? win_get_fill(wp, wp->w_lines[0].wl_lnum)
                       : wp->w_topfill;
+  wp->w_redr_clipped = false;
   wp->w_old_botfill = wp->w_botfill;
 
   // Send win_extmarks if needed
