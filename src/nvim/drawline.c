@@ -1837,6 +1837,11 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
         }
       }
 
+      if (statuscol.draw && vim_strchr(p_cpo, kCpoNumcol)
+          && wlv.row > startrow + wlv.filler_lines) {
+        statuscol.draw = false;  // don't draw status column if "n" is in 'cpo'
+      }
+
       if (has_virt_line && (virt_line_flags & kVLLeftcol)) {
         // skip columns
       } else if (statuscol.draw) {
@@ -3416,10 +3421,6 @@ end_check:
       lcs_prec_todo = wp->w_p_lcs_chars.prec;
       if (wlv.filler_todo <= 0) {
         wlv.need_showbreak = true;
-      }
-      if (statuscol.draw && vim_strchr(p_cpo, kCpoNumcol)
-          && wlv.row > startrow + wlv.filler_lines) {
-        statuscol.draw = false;  // don't draw status column if "n" is in 'cpo'
       }
       wlv.filler_todo--;
       has_virt_line = false;
