@@ -753,6 +753,16 @@ void draw_tabline(void)
   redraw_tabline = false;
 }
 
+/// A previously clickable row now has no click labels or no status column.
+void clear_statuscol_click_defs(win_T *wp, linenr_T lnum, int virtnum)
+{
+  if (map_size(wp->w_statuscol_click_defs) > 0) {
+    StcClicks columns = map_get(int, StcClicks)(wp->w_statuscol_click_defs, lnum);
+    StcClick row = map_get(int, StcClick)(&columns, virtnum);
+    stl_clear_click_defs(row.def, row.size);
+  }
+}
+
 /// Build the 'statuscolumn' string for line "lnum". When "relnum" == -1,
 /// the v:lnum and v:relnum variables don't have to be updated.
 ///
@@ -778,6 +788,8 @@ int build_statuscol_str(win_T *wp, linenr_T lnum, int relnum, int virtnum, CharB
     stl_clear_click_defs(click_defs->def, click_defs->size);
     click_defs->def = stl_alloc_click_defs(click_defs->def, width, &click_defs->size);
     stl_fill_click_defs(click_defs->def, clickrec, buf.data, width, false);
+  } else {
+    clear_statuscol_click_defs(wp, lnum, virtnum);
   }
 
   return width;

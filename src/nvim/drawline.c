@@ -112,8 +112,9 @@ typedef struct {
   int n_virt_below;          ///< nr of virtual lines belonging to previous line
   int filler_lines;          ///< nr of filler lines to be drawn
   int filler_todo;           ///< nr of filler lines still to do + 1
-  int virt_below_skip;       ///< nr of below filler skipped to satisfy w_topfill
   int filler_lines_skip;     ///< nr of filler lines skipped to satisfy w_topfill
+  int stc_prev_above;        ///< virtual lines above the previous buffer line, or -1
+  linenr_T stc_lnum;         ///< buffer line for the last status column
   SignTextAttrs sattrs[SIGN_SHOW_MAX];  ///< sign attributes for the sign column
   VirtText virt_inline;
   size_t virt_inline_i;
@@ -629,19 +630,27 @@ static bool use_cursor_line_nr(win_T *wp, winlinevars_T *wlv)
                  && (wp->w_p_culopt_flags & kOptCuloptFlagLine)));
 }
 
+/// Index in the full list of virtual rows. Diff filler follows that list.
+static int virt_line_row(const winlinevars_T *wlv)
+{
+  return wlv->filler_lines_skip + wlv->filler_lines - wlv->filler_todo;
+}
+
 /// Return line number attribute, combining the appropriate LineNr* highlight
 /// with the highest priority sign numhl highlight, if any.
 static int get_line_number_attr(win_T *wp, winlinevars_T *wlv)
 {
   int numhl_attr = wlv->sign_num_attr;
 
-  // Get previous sign numhl for virt_lines belonging to the previous line.
-  if ((wlv->n_virt_lines - wlv->filler_todo) < wlv->n_virt_below) {
+  // Virtual lines below the previous line and diff filler use its sign.
+  const int row = virt_line_row(wlv);
+  if (wlv->filler_todo > 0 && (row < wlv->n_virt_below || row >= wlv->n_virt_lines)) {
     if (wlv->prev_num_attr == -1) {
-      decor_redraw_signs(wp, wp->w_buffer, wlv->lnum - 2, NULL, NULL, NULL, &wlv->prev_num_attr);
-      if (wlv->prev_num_attr > 0) {
-        wlv->prev_num_attr = syn_id2attr(wlv->prev_num_attr);
+      int id = 0;
+      if (wlv->lnum > 1) {
+        decor_redraw_signs(wp, wp->w_buffer, wlv->lnum - 2, NULL, NULL, NULL, &id);
       }
+      wlv->prev_num_attr = id > 0 ? syn_id2attr(id) : 0;
     }
     numhl_attr = wlv->prev_num_attr;
   }
@@ -707,38 +716,47 @@ static void draw_lnum_col(win_T *wp, winlinevars_T *wlv)
   }
 }
 
-/// Build and draw the 'statuscolumn' string for line "lnum" in window "wp".
-static void draw_statuscol(win_T *wp, winlinevars_T *wlv, int col_rows, statuscol_T *stcp)
+/// Get the status column's (v:lnum, v:virtnum) for a filler row.
+/// Count rows below a line after those above it, even when win_line()
+/// skipped the previous line. Cache the number above it in "prev_above".
+int statuscol_filler(win_T *wp, linenr_T *lnum, int row, int virt_lines, int below, int *prev_above)
 {
-  static int prev_virtnum = 0;
-  static win_T *prev_wp = NULL;
-  static linenr_T prev_lnum = 0;
-  static disptick_T prev_tick = 0;
-
-  // Adjust lnum for filler lines belonging to the line above.
-  linenr_T lnum = wlv->lnum - ((wlv->n_virt_lines - wlv->filler_todo) < wlv->n_virt_below);
-
-  // Cache v:virtnum for virtual lines and reset/decrement it accordingly. Only when
-  // lnum < wp->w_topline do we need to check for virt_below on the previous line.
-  // Same strategy is used in mouse_comp_pos() to achieve a distinct row/click_def mapping.
-  bool reset = prev_wp != wp || prev_tick != display_tick || lnum != prev_lnum;
-  int reset_virt = lnum == wlv->lnum ? wlv->filler_lines_skip : wlv->virt_below_skip;
-  if (reset && lnum < wp->w_topline) {
-    int virt_below_prev = 0;
-    int virt_lines_prev = decor_virt_lines(wp, lnum - 1, lnum, &virt_below_prev, NULL, true);
-    int diff_fill_prev = diff_check_fill(wp, lnum - 1);
-    reset_virt += virt_lines_prev + diff_fill_prev - virt_below_prev;
+  // Virtual lines below the previous line, then above this one, then diff filler.
+  if (row >= virt_lines) {
+    row -= virt_lines - below;
+  } else if (row >= below) {
+    return below - row - 1;
   }
-  prev_virtnum = (reset ? -reset_virt : prev_virtnum) - (wlv->filler_todo > 0);
-  int virtnum = wlv->filler_todo > 0 ? prev_virtnum : wlv->row - wlv->startrow - wlv->filler_lines;
-  // Set lnum v:vars for first row, first non-filler line, and first filler line
-  // belonging to the current line.
-  linenr_T relnum = (virtnum == -reset_virt - 1 || virtnum == 0)
-                    ? abs(get_cursor_rel_lnum(wp, lnum)) : -1;
+  (*lnum)--;
+  if (*lnum == 0) {
+    return -row - 1;  // Diff filler before the first line.
+  }
+  if (*prev_above < 0) {
+    int prev_below = 0;
+    int lines = decor_virt_lines(wp, *lnum - 1, *lnum, &prev_below, NULL, true);
+    *prev_above = lines - prev_below;
+  }
+  return -*prev_above - row - 1;
+}
 
-  prev_tick = display_tick;
-  prev_lnum = lnum;
-  prev_wp = wp;
+/// Build and draw the 'statuscolumn' string for line "lnum" in window "wp".
+static void draw_statuscol(win_T *wp, winlinevars_T *wlv, int col_rows, statuscol_T *stcp,
+                           bool skip)
+{
+  linenr_T lnum = wlv->lnum;
+  const int row = wlv->row - wlv->startrow;
+  int virtnum = row - wlv->filler_lines;
+  if (wlv->filler_todo > 0) {
+    virtnum = statuscol_filler(wp, &lnum, virt_line_row(wlv), wlv->n_virt_lines,
+                               wlv->n_virt_below, &wlv->stc_prev_above);
+  }
+  if (skip) {
+    clear_statuscol_click_defs(wp, lnum, virtnum);
+    return;
+  }
+  linenr_T relnum = (lnum != wlv->stc_lnum || virtnum == 0)
+                    ? abs(get_cursor_rel_lnum(wp, lnum)) : -1;
+  wlv->stc_lnum = lnum;
 
   char buf[MAXPATHL];
   const CharBuf outbuf = { buf, sizeof(buf) };
@@ -756,7 +774,6 @@ static void draw_statuscol(win_T *wp, winlinevars_T *wlv, int col_rows, statusco
       if (col_rows > 0) {
         // If only column is being redrawn, we now need to redraw the text as well
         wp->w_redr_statuscol = true;
-        prev_lnum = 0;
         return;
       }
       stcp->width += addwidth;
@@ -775,7 +792,6 @@ static void draw_statuscol(win_T *wp, winlinevars_T *wlv, int col_rows, statusco
       wp->w_nrwidth_width = wp->w_nrwidth;
     }
     wp->w_redr_statuscol = true;
-    prev_lnum = 0;
     return;
   }
 
@@ -871,7 +887,7 @@ static void handle_breakindent(win_T *wp, winlinevars_T *wlv, int gap_decor_attr
 static void handle_showbreak_and_filler(win_T *wp, winlinevars_T *wlv, int gap_decor_attr)
 {
   int remaining = wp->w_view_width - wlv->off;
-  if (wlv->filler_todo > wlv->filler_lines - wlv->n_virt_lines) {
+  if (virt_line_row(wlv) < wlv->n_virt_lines) {
     // TODO(bfredl): check this doesn't inhibit TUI-style
     //               clear-to-end-of-line.
     draw_col_fill(wlv, schar_from_ascii(' '), remaining, 0);
@@ -1342,6 +1358,8 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
     .breakindent = -1,
     .old_boguscols = 0,
     .prev_num_attr = -1,
+    .stc_prev_above = -1,
+    .stc_lnum = -1,  // Filler before the first line can have lnum zero.
   };
 
   buf_T *buf = wp->w_buffer;
@@ -1497,15 +1515,10 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
   }
   VirtLines virt_lines = KV_INITIAL_VALUE;
   wlv.n_virt_lines = decor_virt_lines(wp, lnum - 1, lnum, &wlv.n_virt_below, &virt_lines, true);
-  // Preserving count of virt_lines for topline visibility
-  int total_virt_rows = wlv.n_virt_lines;
   wlv.filler_lines += wlv.n_virt_lines;
   if (lnum == wp->w_topline) {
-    wlv.virt_below_skip = MIN(wlv.n_virt_below, wlv.n_virt_lines - wp->w_topfill);
-    wlv.n_virt_below -= wlv.virt_below_skip;
-    wlv.filler_lines_skip = wlv.filler_lines - wlv.virt_below_skip - wp->w_topfill;
+    wlv.filler_lines_skip = MAX(0, wlv.filler_lines - wp->w_topfill);
     wlv.filler_lines = wp->w_topfill;
-    wlv.n_virt_lines = MIN(wlv.n_virt_lines, wlv.filler_lines);
   }
   wlv.filler_todo = wlv.filler_lines;
 
@@ -1816,9 +1829,8 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
 
       if (wlv.filler_todo > 0) {
         // nvim_buf_set_extmark: virt_lines_overflow
-        int virt_rows_todo = wlv.filler_todo - (wlv.filler_lines - wlv.n_virt_lines);
-        if (virt_rows_todo > 0) {
-          int target_row = total_virt_rows - virt_rows_todo;
+        const int target_row = virt_line_row(&wlv);
+        if (target_row < wlv.n_virt_lines) {
           // Count number of rows spanned by virtual line.
           // Find the virtual line containing the target row.
           // Set skip cells with the same row-counting function so offset calculation stays in sync
@@ -1837,12 +1849,11 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
         }
       }
 
-      if (has_virt_line && (virt_line_flags & kVLLeftcol)) {
-        // skip columns
-      } else if (statuscol.draw) {
+      const bool skip_columns = has_virt_line && (virt_line_flags & kVLLeftcol);
+      if (statuscol.draw) {
         // Draw 'statuscolumn' if it is set.
         const int v = (int)(ptr - line);
-        draw_statuscol(wp, &wlv, col_rows, &statuscol);
+        draw_statuscol(wp, &wlv, col_rows, &statuscol, skip_columns);
         if (wp->w_redr_statuscol) {
           break;
         }
@@ -1851,7 +1862,7 @@ int win_line(win_T *wp, linenr_T lnum, int startrow, int endrow, int col_rows, b
           line = ml_get_buf(wp->w_buffer, lnum);
           ptr = line + v;
         }
-      } else {
+      } else if (!skip_columns) {
         // draw builtin info columns: fold, sign, number
         draw_foldcolumn(wp, &wlv);
 
