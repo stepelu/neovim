@@ -32,6 +32,17 @@ describe('statuscolumn', function()
     exec_lua('ns = vim.api.nvim_create_namespace("")')
   end)
 
+  it('preserves wrapped text when updating relative numbers with cpo+=n', function()
+    screen:try_resize(32, 9)
+    command('set cpo+=n nonumber numberwidth=4 relativenumber statuscolumn=%l signcolumn=no')
+    command('normal! gg')
+    n.fn.setline(1, { 'first', 'second', ('abc'):rep(28), 'end' })
+    command('redraw!')
+    eq('b', n.fn.screenstring(4, 1))
+    feed('j')
+    eq('b', n.fn.screenstring(4, 1))
+  end)
+
   it("fails with invalid 'statuscolumn'", function()
     command(
       [[set stc=%{v:relnum?v:relnum:(v:lnum==5?'truncate':v:lnum)}%{!v:relnum&&v:lnum==5?invalid:''}\ ]]
