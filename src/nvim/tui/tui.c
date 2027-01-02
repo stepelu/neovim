@@ -1597,12 +1597,14 @@ void tui_grid_scroll(TUIData *tui, Integer g, Integer startrow, Integer endrow, 
 
   ugrid_scroll(grid, top, bot, left, right, (int)rows);
 
-  bool has_lr_margins = tui->has_left_and_right_margin_mode && tui->can_set_lr_margin;
+  // DECSLRM requires distinct left and right margins.
+  bool has_lr_margins = left < right && tui->has_left_and_right_margin_mode
+                        && tui->can_set_lr_margin;
 
   bool can_scroll = tui->can_scroll
                     && (full_screen_scroll
                         || (tui->can_change_scroll_region
-                            && ((left == 0 && right == tui->width - 1) || has_lr_margins)));
+                            && (fullwidth || has_lr_margins)));
 
   if (can_scroll) {
     // Change terminal scroll region and move cursor to the top
