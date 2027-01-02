@@ -395,6 +395,33 @@ local function screen_tests(linegrid)
     end)
   end)
 
+  it('clips changes to a fixed float at the left screen edge', function()
+    local buf = api.nvim_create_buf(false, true)
+    fn.setbufline(buf, 1, 'abcd')
+    api.nvim_open_win(
+      buf,
+      true,
+      { relative = 'editor', row = 1, col = -2, width = 5, height = 1, fixed = true }
+    )
+    screen:expect({ any = '{4:cd }' })
+    fn.setbufline(buf, 1, 'a界x')
+    screen:expect({ any = '{4: x }' })
+  end)
+
+  it('clips scrolls in a fixed float at the right screen edge', function()
+    command('set scrolloff=0')
+    local buf = api.nvim_create_buf(false, true)
+    fn.setbufline(buf, 1, { 'one', 'two', '3', '4', 'end' })
+    local win = api.nvim_open_win(
+      buf,
+      false,
+      { relative = 'editor', row = 1, col = 50, width = 5, height = 4, fixed = true }
+    )
+    screen:expect({ any = '{4:one}' })
+    fn.win_execute(win, [[execute "normal! \<C-E>"]])
+    screen:expect({ any = '{4:end}', none = '{4:one}' })
+  end)
+
   describe('scrolling and clearing', function()
     before_each(function()
       insert([[
@@ -1012,6 +1039,24 @@ it("scrolling in narrow window doesn't draw over separator #29033", function()
     {2:< }{3:[No Name] [+]                                             }|
                                                                 |
   ]])
+end)
+
+it('scrolls a float taller than the screen with UI override', function()
+  clear()
+  local screen = Screen.new(25, 8, { override = true })
+  screen._handle_tabline_update = function() end
+  command('set scrolloff=0')
+  local buf = api.nvim_create_buf(false, true)
+  fn.setbufline(buf, 1, fn.range(101, 130))
+  local win = api.nvim_open_win(
+    buf,
+    false,
+    { relative = 'editor', row = 0, col = 3, width = 10, height = 16 }
+  )
+  local pos = { [5] = { win, 'NW', 1, 0, 3, true, 50, 1, 0, 3 } }
+  screen:expect({ any = '108', none = '109', float_pos = pos })
+  fn.win_execute(win, [[execute "normal! \<C-E>"]])
+  screen:expect({ any = '109', none = '101', float_pos = pos })
 end)
 
 it('hidden windows are not redrawn', function()

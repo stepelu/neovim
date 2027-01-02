@@ -304,9 +304,9 @@ void ui_comp_grid_cursor_goto(Integer grid_handle, Integer r, Integer c)
     }
   }
 
-  if (cursor_col >= default_grid.cols || cursor_row >= default_grid.rows) {
-    // TODO(bfredl): this happens with 'writedelay', refactor?
-    // abort();
+  // The cursor can be off screen in a fixed float or with 'writedelay'.
+  if (cursor_col < 0 || cursor_col >= default_grid.cols
+      || cursor_row < 0 || cursor_row >= default_grid.rows) {
     return;
   }
   ui_composed_call_grid_cursor_goto(1, cursor_row, cursor_col);
@@ -361,9 +361,6 @@ ScreenGrid *ui_comp_get_grid_at_coord(int row, int col)
 /// the downstream UI.)
 static void compose_line(Integer row, Integer startcol, Integer endcol, LineFlags flags)
 {
-  // If rightleft is set, startcol may be -1. In such cases, the assertions
-  // will fail because no overlap is found. Adjust startcol to prevent it.
-  startcol = MAX(startcol, 0);
   // in case we start on the right half of a double-width char, we need to
   // check the left half. But skip it in output if it wasn't doublewidth.
   int skipstart = 0;
@@ -533,12 +530,13 @@ static void debug_delay(Integer lines)
 
 static void compose_area(Integer startrow, Integer endrow, Integer startcol, Integer endcol)
 {
-  compose_debug(startrow, endrow, startcol, endcol, dbghl_recompose, true);
+  startcol = MAX(startcol, 0);
   endrow = MIN(endrow, default_grid.rows);
   endcol = MIN(endcol, default_grid.cols);
   if (endcol <= startcol) {
     return;
   }
+  compose_debug(startrow, endrow, startcol, endcol, dbghl_recompose, true);
   for (int r = (int)startrow; r < endrow; r++) {
     compose_line(r, startcol, endcol, kLineFlagInvalid);
   }
@@ -577,18 +575,15 @@ void ui_comp_raw_line(Integer grid, Integer row, Integer startcol, Integer endco
   // TODO(bfredl): this should not really be necessary. But on some condition
   // when resizing nvim, a window will be attempted to be drawn on the older
   // and possibly larger global screen size.
-  if (row >= default_grid.rows) {
+  if (row < 0 || row >= default_grid.rows) {
     DLOG("compositor: invalid row %" PRId64 " on grid %" PRId64, row, grid);
     return;
   }
-  if (clearcol > default_grid.cols) {
-    DLOG("compositor: invalid last column %" PRId64 " on grid %" PRId64,
-         clearcol, grid);
-    if (startcol >= default_grid.cols) {
-      return;
-    }
-    clearcol = default_grid.cols;
-    endcol = MIN(endcol, clearcol);
+  // A fixed float can straddle a screen edge. Compose its visible part
+  // so a double-width character cut in half is replaced by a space.
+  if (startcol < 0 || clearcol > default_grid.cols) {
+    compose_area(row, row + 1, startcol, clearcol);
+    return;
   }
 
   bool covered = curgrid_covered_above((int)row, (int)row, (int)startcol, (int)clearcol);
@@ -687,22 +682,31 @@ void ui_comp_grid_scroll(Integer grid, Integer top, Integer bot, Integer left, I
   }
   top += curgrid->comp_row;
   bot += curgrid->comp_row;
-  left += curgrid->comp_col;
-  right += curgrid->comp_col;
+  // Fixed floats can extend beyond the left or right edge of the screen.
+  left = MAX(left + curgrid->comp_col, 0);
+  right = MIN(right + curgrid->comp_col, default_grid.cols);
+  if (top >= bot || left >= right) {
+    return;
+  }
+
   bool covered = curgrid_covered_above((int)top, (int)bot, (int)left, (int)right);
 
-  if (covered || curgrid->blending) {
+  if (covered || curgrid->blending || top < 0 || bot > default_grid.rows) {
     // TODO(bfredl):
     // 1. check if rectangles actually overlap
     // 2. calculate subareas that can scroll.
+    // Rows can scroll into view from outside the screen. Clip after
+    // excluding the newly exposed rows, which have no valid cells yet.
+    top = MAX(top + MAX(-rows, 0), 0);
+    bot = MIN(bot - MAX(rows, 0), default_grid.rows);
     compose_debug(top, bot, left, right, dbghl_recompose, true);
-    for (int r = (int)(top + MAX(-rows, 0)); r < bot - MAX(rows, 0); r++) {
+    for (int r = (int)top; r < bot; r++) {
       // TODO(bfredl): workaround for win_update() performing two scrolls in a
       // row, where the latter might scroll invalid space created by the first.
       // ideally win_update() should keep track of this itself and not scroll
       // the invalid space.
       if (curgrid->attrs[curgrid->line_offset[r - curgrid->comp_row]
-                         + (size_t)left - (size_t)curgrid->comp_col] >= 0) {
+                         + (size_t)(left - curgrid->comp_col)] >= 0) {
         compose_line(r, left, right, 0);
       }
     }
