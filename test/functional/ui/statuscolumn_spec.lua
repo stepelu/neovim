@@ -857,6 +857,92 @@ describe('statuscolumn', function()
         ]])
       end)
 
+      local stc = [[let &statuscolumn = '%0@MyClickFunc@%{v:virtnum}|%T']]
+
+      local function click_statuscolumn(row, col)
+        command("let g:testvar = '' | redraw")
+        api.nvim_input_mouse('left', 'press', '', 0, row, col or 0)
+        return eval("g:testvar == '' ? [] : [g:lnum, g:virtnum]")
+      end
+
+      it('looks up a virtual row in the clicked window', function()
+        feed('gg')
+        command([[let &stc = '%{%v:virtnum ? "%1@MyClickFunc@v%T" : "%2@MyClickFunc@t%T"%}']])
+        api.nvim_buf_set_extmark(0, api.nvim_create_namespace(''), 2, 0, {
+          virt_lines_above = true,
+          virt_lines = { { { 'above' } } },
+        })
+        command('rightbelow vnew')
+        n.fn.setline(1, n.fn.range(1, 16))
+        api.nvim_input_mouse('left', 'press', '', 0, 2, 0)
+        eq('1 1 l 3', eval('g:testvar'))
+      end)
+
+      it('uses the same virtual row for drawing and clicks after scrolling', function()
+        command(stc)
+        exec_lua([[
+          vim.api.nvim_buf_set_extmark(0, ns, 5, 0, {
+            virt_lines_above = true, virt_lines = {{{'above'}}} })
+          vim.api.nvim_buf_set_extmark(0, ns, 5, 0, {
+            virt_lines_leftcol = true, virt_lines = {{{'left'}}} })
+          vim.api.nvim_buf_set_extmark(0, ns, 5, 1, { virt_lines = {{{'below'}}} })
+        ]])
+        eq({ 6, -1 }, click_statuscolumn(2))
+        eq('3', n.fn.screenstring(6, 2))
+        feed('5<C-E>')
+        command('redraw')
+        eq('3', n.fn.screenstring(1, 2))
+        eq({ 6, -3 }, click_statuscolumn(0))
+      end)
+
+      it('counts clipped virtual lines before diff filler', function()
+        screen:try_resize(41, 8)
+        api.nvim_buf_set_lines(0, 0, -1, false, { 'one', 'two', 'three', 'four', 'five' })
+        command('diffthis | vnew')
+        n.fn.setline(1, { 'first', 'one', 'a', 'b', 'two', 'three', 'four', 'five' })
+        command('diffthis | windo set foldcolumn=0 nofoldenable nonumber')
+        command('wincmd l | diffupdate')
+        command(stc)
+        local ns = api.nvim_create_namespace('')
+        api.nvim_buf_set_extmark(0, ns, 0, 0, { virt_lines = { { { 'below' } } } })
+        local sign = api.nvim_buf_set_extmark(0, ns, 0, 0, { number_hl_group = 'ErrorMsg' })
+        feed('ggzt<C-Y>')
+        eq({ 0, -1 }, click_statuscolumn(0, 21))
+        t.neq(n.fn.screenattr(2, 22), n.fn.screenattr(1, 22))
+        feed('ggzt3G2<C-E>')
+        eq({ 1, -2 }, click_statuscolumn(0, 21))
+        command('redraw!')
+        eq('2', n.fn.screenstring(1, 23))
+        eq('-', n.fn.screenstring(1, 25))
+        local attr = n.fn.screenattr(1, 22)
+        api.nvim_buf_del_extmark(0, ns, sign)
+        command('redraw')
+        t.neq(attr, n.fn.screenattr(1, 22))
+      end)
+
+      it('clears stale click labels when virtual lines change', function()
+        command(stc)
+        local ns = api.nvim_create_namespace('')
+        local above = api.nvim_buf_set_extmark(0, ns, 5, 0, {
+          virt_lines_above = true,
+          virt_lines = { { { 'above' } } },
+        })
+        local mark = { virt_lines = { { { 'below' } } } }
+        mark.id = api.nvim_buf_set_extmark(0, ns, 5, 1, mark)
+        command('redraw!')
+        api.nvim_buf_del_extmark(0, ns, above)
+        eq({ 6, -1 }, click_statuscolumn(3))
+        eq('1', n.fn.screenstring(4, 2))
+
+        command('set statuscolumn=--')
+        eq({}, click_statuscolumn(3))
+        command(stc)
+        eq({ 6, -1 }, click_statuscolumn(3))
+        mark.virt_lines_leftcol = true
+        api.nvim_buf_set_extmark(0, ns, 5, 1, mark)
+        eq({}, click_statuscolumn(3))
+      end)
+
       it('sets v:virt/lnum', function()
         api.nvim_buf_set_lines(0, 5, 5, false, { ('a'):rep(100) })
         api.nvim_set_option_value('statuscolumn', '%0@MyClickFunc@%=%l%T', {})
