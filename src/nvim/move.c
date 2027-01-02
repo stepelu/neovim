@@ -66,7 +66,7 @@ static int adjust_plines_for_skipcol(win_T *wp)
 
   int width = wp->w_view_width - win_col_off(wp);
   int w2 = width + win_col_off2(wp);
-  if (wp->w_skipcol >= width && w2 > 0) {
+  if (width > 0 && wp->w_skipcol >= width) {
     return (wp->w_skipcol - width) / w2 + 1;
   }
 
@@ -260,6 +260,12 @@ int sms_marker_overlap(win_T *wp, int extra2)
   }
 
   return extra2 > 3 ? 0 : 3 - extra2;
+}
+
+/// A window without room for text can only scroll by whole lines.
+static bool can_scroll_by_screen_line(win_T *wp)
+{
+  return wp->w_p_wrap && wp->w_view_width > win_col_off(wp);
 }
 
 /// Calculates the skipcol offset for window "wp" given how many
@@ -1359,6 +1365,9 @@ static void cursor_correct_sms(win_T *wp)
 
   int64_t so = get_scrolloff_value(wp);
   int width1 = wp->w_view_width - win_col_off(wp);
+  if (width1 <= 0) {
+    return;  // No room for text.
+  }
   int width2 = width1 + win_col_off2(wp);
   int64_t so_cols = so == 0 ? 0 : width1 + (so - 1) * width2;
   int space_cols = (wp->w_view_height - 1) * width2;
@@ -1371,7 +1380,7 @@ static void cursor_correct_sms(win_T *wp)
   }
 
   // Not enough screen lines in topline: ignore 'scrolloff'.
-  while (so_cols > size && so_cols - width2 >= width1 && width1 > 0) {
+  while (so_cols > size && so_cols - width2 >= width1) {
     so_cols -= width2;
   }
   if (so_cols >= width1 && so_cols > size) {
@@ -1489,9 +1498,15 @@ bool scrolldown(win_T *wp, linenr_T line_count, int byfold)
   int width2 = 0;
   bool do_sms = wp->w_p_wrap && wp->w_p_sms;
 
-  if (do_sms) {
+  if (do_sms && line_count > 0) {
     width1 = wp->w_view_width - win_col_off(wp);
     width2 = width1 + win_col_off2(wp);
+    if (width1 <= 0) {
+      // A resize can leave an offset on the old top line. Clear it before
+      // scrolling into filler or onto another line.
+      reset_skipcol(wp);
+      do_sms = false;
+    }
   }
 
   // Make sure w_topline is at the first of a sequence of folded lines.
@@ -1625,6 +1640,7 @@ bool scrollup(win_T *wp, linenr_T line_count, bool byfold)
     int size = 0;
     const colnr_T prev_skipcol = wp->w_skipcol;
 
+    do_sms = do_sms && width1 > 0;
     if (do_sms) {
       size = linetabsize_disp_eol(wp, wp->w_topline);
     }
@@ -2050,7 +2066,7 @@ void scroll_cursor_top(win_T *wp, int min_scroll, int always)
         int width1 = wp->w_view_width - win_col_off(wp);
         int width2 = width1 + win_col_off2(wp);
         int plines_off = 0;
-        if (width2 > 0 && cursor_col >= width1) {
+        if (width1 > 0 && cursor_col >= width1) {
           plines_off = (cursor_col - width1) / width2 + 1;
         }
         int skipcol = skipcol_from_plines(wp, plines_off);
@@ -2106,7 +2122,7 @@ void scroll_cursor_bot(win_T *wp, int min_scroll, bool set_topbot)
   int old_valid = wp->w_valid;
   int old_empty_rows = wp->w_empty_rows;
   linenr_T cln = wp->w_cursor.lnum;  // Cursor Line Number
-  bool do_sms = wp->w_p_wrap && wp->w_p_sms;
+  const bool do_sms = wp->w_p_sms && can_scroll_by_screen_line(wp);
 
   if (set_topbot) {
     int used = 0;
@@ -2341,7 +2357,7 @@ void scroll_cursor_halfway(win_T *wp, bool atend, bool prefer_above)
   colnr_T skipcol = 0;
 
   int want_height;
-  bool do_sms = wp->w_p_wrap && wp->w_p_sms;
+  const bool do_sms = wp->w_p_sms && can_scroll_by_screen_line(wp);
   if (do_sms) {
     // 'smoothscroll' and 'wrap' are set
     if (atend) {
@@ -2434,15 +2450,15 @@ void scroll_cursor_halfway(win_T *wp, bool atend, bool prefer_above)
     }
   }
 
-  if (!hasFolding(wp, topline, &wp->w_topline, NULL)
-      && (wp->w_topline != topline || skipcol != 0 || wp->w_skipcol != 0)) {
-    wp->w_topline = topline;
-    if (skipcol != 0) {
-      wp->w_skipcol = skipcol;
-      redraw_later(wp, UPD_NOT_VALID);
-    } else if (do_sms) {
-      reset_skipcol(wp);
-    }
+  if (hasFolding(wp, topline, &topline, NULL)) {
+    skipcol = 0;
+  }
+  wp->w_topline = topline;
+  if (skipcol != 0) {
+    wp->w_skipcol = skipcol;
+    redraw_later(wp, UPD_NOT_VALID);
+  } else if (wp->w_p_wrap && wp->w_p_sms) {
+    reset_skipcol(wp);
   }
   wp->w_topfill = topfill;
   if (old_topline > wp->w_topline + wp->w_view_height) {
@@ -2617,7 +2633,7 @@ static bool scroll_with_sms(Direction dir, int count, int *curscount)
 
   // Not actually smoothscrolling but ended up with partially visible line.
   // Continue scrolling until skipcol is zero.
-  if (!prev_sms && curwin->w_skipcol > 0) {
+  if (!prev_sms && curwin->w_skipcol > 0 && can_scroll_by_screen_line(curwin)) {
     int fixdir = dir;
     // Reverse the scroll direction when topline already changed. One line
     // extra for scrolling backward so that consuming skipcol is symmetric.
@@ -2689,7 +2705,7 @@ int pagescroll(Direction dir, int count, bool half)
 
     // Move the cursor the same amount of screen lines, skipping over
     // concealed lines as those were not included in "curscount".
-    if (curwin->w_p_wrap) {
+    if (can_scroll_by_screen_line(curwin)) {
       nv_screengo(&oa, dir, curscount, true);
     } else if (dir == FORWARD) {
       cursor_down_inner(curwin, curscount, true);

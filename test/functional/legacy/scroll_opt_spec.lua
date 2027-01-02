@@ -786,6 +786,56 @@ describe('smoothscroll', function()
     ]])
   end)
 
+  it('scrolls by whole lines when no text fits', function()
+    exec([[
+      call setline(1, repeat([repeat('x', 20)], 20))
+      vsplit
+      vertical resize 4
+      set number foldcolumn=4 cpoptions+=n smoothscroll scrolloff=0
+      normal! 5Gzt
+    ]])
+    feed('2<C-E>')
+    eq({ 7, 0 }, { fn.line('w0'), fn.winsaveview().skipcol })
+    feed('<C-Y>')
+    eq({ 6, 0 }, { fn.line('w0'), fn.winsaveview().skipcol })
+    feed('j')
+    eq(7, fn.line('.'))
+    feed('zb')
+    eq(0, fn.winsaveview().skipcol)
+    feed('g$')
+    eq(1, fn.col('.'))
+    -- With cpo-n the first row can be too narrow even when the next one fits.
+    command('set foldcolumn=1 startofline')
+    feed('0zt')
+    eq(0, fn.winsaveview().skipcol)
+    feed('15|g$')
+    eq(1, fn.col('.'))
+    feed('15|2<C-D>')
+    eq({ 9, 1 }, { fn.line('.'), fn.col('.') })
+  end)
+
+  it('clears the wrapped line offset after narrowing a window', function()
+    exec([[
+      call setline(1, repeat([repeat('x', 100)], 20))
+      vsplit
+      10,14fold
+      set number foldcolumn=4 cpoptions+=n smoothscroll scrolloff=0
+    ]])
+    api.nvim_buf_set_extmark(0, api.nvim_create_namespace('notes'), 4, 0, {
+      virt_lines = { { { 'filler' } } },
+      virt_lines_above = true,
+    })
+    for _, keys in ipairs({ '<C-E>', '<C-Y>', '8Gzz', '10Gzz' }) do
+      command('vertical resize 20')
+      feed('5Gzt2<C-E>')
+      eq(28, fn.winsaveview().skipcol)
+      command('vertical resize 4')
+      eq(28, fn.winsaveview().skipcol)
+      feed(keys)
+      eq(0, fn.winsaveview().skipcol)
+    end
+  end)
+
   -- oldtest: Test_smoothscroll_ins_lines()
   it('does not unnecessarily insert lines', function()
     screen:try_resize(40, 6)

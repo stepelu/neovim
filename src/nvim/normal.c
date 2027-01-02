@@ -5298,7 +5298,7 @@ void nv_g_home_m_cmd(cmdarg_T *cap)
     validate_virtcol(curwin);
     colnr_T const virtcol = cursor_disp_vcol(curwin);
     i = 0;
-    if (virtcol >= (colnr_T)width1 && width2 > 0) {
+    if (width1 > 0 && virtcol >= (colnr_T)width1) {
       i = (virtcol - width1) / width2 * width2 + width1;
     }
 
@@ -5389,8 +5389,8 @@ static void nv_g_dollar_cmd(cmdarg_T *cap)
 
       validate_virtcol(curwin);
       colnr_T const virtcol = cursor_disp_vcol(curwin);
-      i = width1 - 1;
-      if (virtcol >= (colnr_T)width1) {
+      i = MAX(0, width1 - 1);
+      if (width1 > 0 && virtcol >= (colnr_T)width1) {
         i += ((virtcol - width1) / width2 + 1) * width2;
       }
       coladvance(curwin, disp_vcol2vcol(curwin, curwin->w_cursor.lnum, (colnr_T)i));
