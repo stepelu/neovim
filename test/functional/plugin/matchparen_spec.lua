@@ -91,6 +91,73 @@ describe('matchparen', function()
     end
   end)
 
+  it('does not redraw the whole window when matching at the cursor', function()
+    screen:try_resize(20, 10)
+    command('set laststatus=0 scrolloff=0')
+    api.nvim_buf_set_lines(0, 0, -1, false, n.fn['repeat']({ '(abc)' }, 12))
+    n.exec_lua(function()
+      _G.redrawn = {}
+      vim.api.nvim_set_decoration_provider(vim.api.nvim_create_namespace('test'), {
+        on_range = function(_, _, _, row, _, end_row, end_col)
+          for r = row, end_col > 0 and end_row or end_row - 1 do
+            _G.redrawn[r] = true
+          end
+        end,
+      })
+    end)
+    command('redraw!')
+    n.exec_lua('_G.redrawn = {}')
+    feed('<C-E>')
+    eq({ 2, 0 }, api.nvim_win_get_cursor(0))
+    eq('MatchParen', n.fn.getmatches()[1].group)
+    eq(true, n.exec_lua('return _G.redrawn[9]'))
+    eq(vim.NIL, n.exec_lua('return _G.redrawn[3]'))
+
+    feed('10G')
+    n.exec_lua('_G.redrawn = {}')
+    feed('<C-Y>')
+    eq(1, n.fn.line('w0'))
+    eq('MatchParen', n.fn.getmatches()[1].group)
+    eq(true, n.exec_lua('return _G.redrawn[0]'))
+    eq(vim.NIL, n.exec_lua('return _G.redrawn[3]'))
+  end)
+
+  it('keeps rows aligned when a newly visible line wraps', function()
+    screen:try_resize(20, 10)
+    command('set laststatus=0 scrolloff=0')
+    n.fn.setline(1, n.fn.range(1, 12))
+    n.fn.setline(2, '(x)')
+    n.exec_lua(function()
+      local a = vim.api
+      local ns = a.nvim_create_namespace('wrap')
+      local text = { virt_text = { { ('x'):rep(25) } }, virt_text_pos = 'inline' }
+      -- Enable inline text in this buffer outside the viewport.
+      a.nvim_buf_set_extmark(0, ns, 11, 0, text)
+      text.ephemeral = true
+      a.nvim_set_decoration_provider(ns, {
+        on_range = function(_, _, buf, row)
+          if row == 0 then
+            a.nvim_buf_set_extmark(buf, ns, row, 0, text)
+          end
+        end,
+      })
+    end)
+    feed('2Gzt')
+    command('redraw!')
+    feed('<C-Y>')
+    eq('4', n.fn.screenstring(5, 1))
+  end)
+
+  it('preserves the target of L after scrolling over a wrapped match', function()
+    screen:try_resize(20, 10)
+    command('set laststatus=0 scrolloff=0 smoothscroll startofline')
+    n.fn.setline(1, n.fn.range(1, 30))
+    n.fn.setline(5, { '(' .. ('x'):rep(25) .. ')', '(' .. ('a'):rep(125) .. ')' })
+    feed('6G$<C-U>$Lx')
+    eq(6, n.fn.line('.'))
+    eq(('a'):rep(125) .. ')', n.fn.getline(6))
+  end)
+
   it('uses the treesitter tree', function()
     -- The bracket in the macro is not in a string or comment.
     api.nvim_buf_set_lines(0, 0, -1, false, { 'void f(void) {', '#define X {', '}' })

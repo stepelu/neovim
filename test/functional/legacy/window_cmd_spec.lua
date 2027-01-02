@@ -36,6 +36,67 @@ it('scrolling with laststatus=0 and :botright split', function()
   ]])
 end)
 
+it('winrestview() repaints CurSearch even when restoring the current view', function()
+  clear()
+  Screen.new(20, 10)
+  command('set laststatus=2 statusline=%l,%c hlsearch')
+  command('highlight CurSearch guibg=Red ctermbg=Red')
+  fn.setline(1, { 'first', 'foo', 'bar', 'four', 'foo', 'bar' })
+  feed('/foo\\nbar<CR>')
+  command('redraw!')
+  local current = fn.screenattr(2, 1)
+  local other = fn.screenattr(5, 1)
+  t.neq(current, other)
+  command('call cursor(5, 1) | call winrestview(winsaveview()) | redraw')
+  eq('5', fn.screenstring(9, 1))
+  eq(other, fn.screenattr(2, 1))
+  eq(other, fn.screenattr(3, 1))
+  eq(current, fn.screenattr(5, 1))
+  eq(current, fn.screenattr(6, 1))
+end)
+
+it('winrestview() redraws a cached row displaced by a virtual line', function()
+  clear()
+  Screen.new(20, 10)
+  fn.setline(1, { 'first', 'second', 'third' })
+  exec_lua(function()
+    local a = vim.api
+    local ns = a.nvim_create_namespace('mark')
+    local armed = false
+    a.nvim_set_decoration_provider(ns, {
+      on_range = function(_, _, buf)
+        if armed then
+          armed = false
+          a.nvim_buf_set_extmark(buf, ns, 0, 0, { virt_lines = { { { 'virtual' } } } })
+        end
+      end,
+    })
+    vim.cmd('redraw!')
+    armed = true
+    vim.fn.winrestview(vim.fn.winsaveview())
+  end)
+  command('redraw')
+  eq('v', fn.screenstring(2, 1))
+  eq('s', fn.screenstring(3, 1))
+end)
+
+it('winrestview() redraws filler previously hidden by @ rows', function()
+  clear()
+  Screen.new(20, 10)
+  command('set laststatus=0 scrolloff=1 display=')
+  command('autocmd WinScrolled * call winrestview(winsaveview())')
+  fn.setline(1, fn.range(1, 30))
+  fn.setline(5, { ('a'):rep(22), ('b'):rep(52), ('c'):rep(43), ('d'):rep(22) })
+  api.nvim_buf_set_extmark(0, api.nvim_create_namespace('test'), 6, 0, {
+    virt_lines = { { { 'L' } }, { { 'M' } } },
+  })
+  feed('7Gzz')
+  command('redraw!')
+  eq('@', fn.screenstring(9, 1))
+  feed('k')
+  eq('L', fn.screenstring(9, 1))
+end)
+
 describe('splitkeep', function()
   local screen
 
