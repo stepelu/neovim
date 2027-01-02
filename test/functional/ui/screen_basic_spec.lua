@@ -422,6 +422,42 @@ local function screen_tests(linegrid)
     screen:expect({ any = '{4:end}', none = '{4:one}' })
   end)
 
+  it('scrolls the visible part of a float up to an adjacent grid', function()
+    command('set scrolloff=0')
+    local buf = api.nvim_create_buf(false, true)
+    fn.setbufline(buf, 1, fn.range(1001, 1030))
+    local win = api.nvim_open_win(
+      buf,
+      false,
+      { relative = 'editor', row = 7, col = -2, width = 15, height = 6, fixed = true }
+    )
+    local marker = api.nvim_create_buf(false, true)
+    fn.setbufline(marker, 1, 'X')
+    local above = api.nvim_open_win(
+      marker,
+      false,
+      { relative = 'editor', row = 12, col = 13, width = 1, height = 1, zindex = 60 }
+    )
+    screen:expect({ any = '{4:01 +}.-{4:06 +X}' })
+
+    local region
+    local original = screen._handle_grid_scroll
+    screen._handle_grid_scroll = function(self, grid, top, bot, left, right, ...)
+      region = { top, bot, left, right }
+      return original(self, grid, top, bot, left, right, ...)
+    end
+    fn.win_execute(win, [[execute "normal! \<C-E>"]])
+    screen:expect({ any = '{4:02 +}.-{4:07           X}', none = '{4:01 +}' })
+    eq({ 7, 13, 0, 13 }, region)
+
+    -- Cover one cell of the scroll region.
+    api.nvim_win_set_config(above, { relative = 'editor', row = 12, col = 12 })
+    region = nil
+    fn.win_execute(win, [[execute "normal! \<C-E>"]])
+    screen:expect({ any = '{4:03 +}.-{4:08          X}', none = '{4:02 +}' })
+    eq(nil, region)
+  end)
+
   describe('scrolling and clearing', function()
     before_each(function()
       insert([[
