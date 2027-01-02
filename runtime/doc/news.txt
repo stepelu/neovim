@@ -129,6 +129,7 @@ PERFORMANCE
   context.
 • Diagnostic highlights update faster when editing with multiple cursors.
 • |matchparen| is faster with |treesitter-highlight| if there are many brackets.
+• Scrolling wrapped lines with 'smoothscroll' redraws fewer rows.
 
 PLUGINS
 

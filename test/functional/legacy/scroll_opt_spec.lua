@@ -1418,6 +1418,235 @@ describe('smoothscroll', function()
       end)
     )
   end)
+
+  it('reuses rows below a wrapped top line and diff filler', function()
+    screen:try_resize(41, 9)
+    command('set laststatus=0')
+    local lines = { ('a'):rep(25), 'two', 'three', 'four', 'five', 'six', 'seven', 'eight' }
+    fn.setline(1, lines)
+    command('set diffopt+=followwrap | diffthis | vnew')
+    table.insert(lines, 3, 'extra')
+    fn.setline(1, lines)
+    command('diffthis | windo set wrap smoothscroll foldcolumn=0 nofoldenable scrolloff=0')
+    command('wincmd l | diffupdate')
+    n.exec_lua(function()
+      local ns = vim.api.nvim_create_namespace('count')
+      local w = vim.api.nvim_get_current_win()
+      vim.api.nvim_set_decoration_provider(ns, {
+        on_range = function(_, win, _, row)
+          if win == w and row == 4 then
+            vim.g.drew_five = true
+          end
+        end,
+      })
+    end)
+    command('redraw!')
+    eq(true, api.nvim_get_var('drew_five'))
+    api.nvim_set_var('drew_five', false)
+    feed('<C-E>')
+    eq('-', fn.screenstring(3, 22))
+    feed('<C-Y>')
+    eq('-', fn.screenstring(4, 22))
+    eq(false, api.nvim_get_var('drew_five'))
+  end)
+
+  it('keeps the displayed height after reversing direction with breakindent', function()
+    screen:try_resize(20, 10)
+    command('set smoothscroll scrolloff=0 laststatus=0 number breakindent cursorline cpo+=n')
+    fn.setline(1, fn.range(1, 30))
+    fn.setline(1, ('A'):rep(34))
+    api.nvim_buf_set_extmark(0, api.nvim_create_namespace('test'), 25, 0, {
+      virt_lines = { { { 'note' } } },
+    })
+    feed('2G<C-E>j<C-Y>')
+    eq('4', fn.screenstring(5, 5))
+    feed('Mx')
+    eq({ '3', '', '5' }, fn.getline(3, 5))
+  end)
+
+  it('positions the cursor when the last line is replaced by @ rows', function()
+    screen:try_resize(20, 11)
+    command('set smoothscroll display= concealcursor=n number cpo+=n breakindent')
+    fn.setline(1, { ('V\t'):rep(22), ('W\t'):rep(22) })
+    feed('5lj')
+    eq(4, fn.winline())
+  end)
+
+  it('redraws a multiline CurSearch match when scrolling onto it', function()
+    command('set smoothscroll scrolloff=0')
+    command('highlight CurSearch guibg=Red ctermbg=Red')
+    fn.setline(1, { ('a'):rep(46), 'foo', 'bar', 'more', 'foo', 'bar' })
+    command([[let @/ = 'foo\nbar' | set hlsearch]])
+    feed('<C-E><C-E>')
+    t.neq(fn.screenattr(1, 1), fn.screenattr(4, 1))
+    eq(fn.screenattr(1, 1), fn.screenattr(2, 1))
+  end)
+
+  -- :echo applies the new highlight after window attributes have been computed.
+  for _, case in ipairs({
+    { 'on_win', 'hi NormalFloat guibg=Red ctermbg=1 | echo 1' },
+    { 'on_range', 'set colorcolumn=1' },
+    { 'on_end', 'lua vim.api.nvim_set_hl_ns_fast(0)' },
+  }) do
+    local event, change = unpack(case)
+    it('discards rows invalidated in ' .. event, function()
+      local config = { relative = 'editor', row = 0, col = 0, width = 20, height = 6 }
+      local win = api.nvim_open_win(0, true, config)
+      command('set smoothscroll | hi NormalFloat guibg=Blue ctermbg=4')
+      fn.setline(1, { ('a'):rep(25), 'x', 'x' })
+      command('redraw!')
+      local old = fn.screenattr(3, 1)
+      n.exec_lua(function(w, hook, cmd)
+        local a = vim.api
+        a.nvim_set_decoration_provider(a.nvim_create_namespace('test'), {
+          [hook] = function(_, id, _, row)
+            if cmd and (hook ~= 'on_range' or (id == w and row == 2)) then
+              vim.cmd(cmd)
+              cmd = nil
+            end
+          end,
+        })
+        vim.cmd('redraw!')
+      end, win, event, change)
+      feed('<C-E>')
+      t.neq(old, fn.screenattr(2, 1))
+    end)
+  end
+
+  it('repaints a namespace used only on the last line', function()
+    command('set smoothscroll | syntax match Test /x/')
+    fn.setline(1, { ('a'):rep(45), 'x', 'x' })
+    local ns = api.nvim_create_namespace('test')
+    n.exec_lua(function(id)
+      local a = vim.api
+      a.nvim_set_decoration_provider(id, {
+        on_range = function(_, _, _, row)
+          a.nvim_set_hl_ns_fast(row == 2 and id or 0)
+        end,
+        on_end = function()
+          a.nvim_set_hl_ns_fast(0)
+        end,
+      })
+      vim.cmd('redraw!')
+    end, ns)
+    api.nvim_set_hl(ns, 'Test', { bg = 'Red', ctermbg = 1 })
+    feed('<C-E>')
+    t.neq(fn.screenattr(2, 1), fn.screenattr(3, 1))
+  end)
+
+  it('reveals the rest of a line wrapped by ephemeral text', function()
+    screen:try_resize(20, 10)
+    command('set smoothscroll scrolloff=0 laststatus=0')
+    fn.setline(1, fn.range(1, 20))
+    fn.setline(1, ('a'):rep(25))
+    fn.setline(8, ('b'):rep(20))
+    n.exec_lua(function()
+      local a = vim.api
+      local ns = a.nvim_create_namespace('wrap')
+      local text = { virt_text = { { 'xxxxx' } }, virt_text_pos = 'inline' }
+      -- Enable inline text in this buffer outside the viewport.
+      a.nvim_buf_set_extmark(0, ns, 18, 0, text)
+      text.ephemeral = true
+      a.nvim_set_decoration_provider(ns, {
+        on_range = function(_, _, buf, row)
+          if row == 7 then
+            a.nvim_buf_set_extmark(buf, ns, row, 20, text)
+          end
+        end,
+      })
+    end)
+    command('redraw!')
+    feed('<C-E>')
+    eq('x', fn.screenstring(9, 1))
+    feed('Lx')
+    eq(8, fn.line('.'))
+  end)
+
+  it('repaints the bottom if a line also shrinks while scrolling', function()
+    screen:try_resize(20, 10)
+    command('set smoothscroll scrolloff=0 laststatus=0 display=lastline')
+    fn.setline(1, fn.range(1, 40))
+    fn.setline(1, ('a'):rep(25))
+    fn.setline(4, ('b'):rep(25))
+    local ns = api.nvim_create_namespace('notes')
+    api.nvim_buf_set_extmark(0, ns, 1, 0, {
+      virt_text = { { ('!'):rep(21) } },
+      virt_text_pos = 'inline',
+    })
+    screen:expect({ any = '!!!!!' })
+    command(('autocmd WinScrolled * ++once call nvim_buf_clear_namespace(0, %d, 0, -1)'):format(ns))
+    feed('<C-E>')
+    eq('7', fn.screenstring(8, 1))
+  end)
+
+  local function decorate_on_scroll(event, row, mark)
+    n.exec_lua(function(hook, r, opts)
+      local a = vim.api
+      local ns = a.nvim_create_namespace('test')
+      a.nvim_set_decoration_provider(ns, {
+        [hook] = function(_, _, buf)
+          if opts and vim.fn.winsaveview().skipcol > 0 then
+            a.nvim_buf_set_extmark(buf, ns, r, 0, opts)
+            opts = nil
+          end
+        end,
+      })
+    end, event, row, mark)
+  end
+
+  it('shows ephemeral text from on_win over a cached row', function()
+    screen:try_resize(20, 10)
+    command('set smoothscroll scrolloff=0 laststatus=0')
+    fn.setline(1, fn.range(1, 20))
+    fn.setline(1, ('a'):rep(25))
+    decorate_on_scroll('on_win', 4, {
+      virt_text = { { '!' } },
+      virt_text_pos = 'overlay',
+      ephemeral = true,
+    })
+    feed('<C-E>')
+    eq('!', fn.screenstring(5, 1))
+  end)
+
+  it('keeps context when a provider hides the clipped top line', function()
+    screen:try_resize(20, 6)
+    command('set smoothscroll laststatus=0 scrolloff=1 conceallevel=2')
+    local line = ('a'):rep(21)
+    fn.setline(1, { 'one', line, line, line, 'five', 'six' })
+    feed('3Gzt')
+    decorate_on_scroll('on_win', 1, { conceal_lines = '' })
+    feed('<C-E>')
+    eq('o', fn.screenstring(1, 1))
+    eq(2, fn.winline())
+  end)
+
+  it('keeps the cursor position when a provider invalidates a reused line', function()
+    screen:try_resize(20, 10)
+    command('set laststatus=0 smoothscroll wrap scrolloff=1')
+    fn.setline(1, fn.range(1, 30))
+    fn.setline(9, { ('a'):rep(121), ('b'):rep(21), ('c'):rep(21) })
+    feed('10Gzb')
+    decorate_on_scroll('on_range', 9, { virt_text = { { '!' } }, virt_text_pos = 'overlay' })
+    feed('<C-E>')
+    eq('!', fn.screenstring(7, 1))
+    feed('Lx')
+    eq(9, fn.line('.'))
+  end)
+
+  it('does not move a fold twice when the sign column appears while scrolling', function()
+    screen:try_resize(22, 10)
+    command('set laststatus=0 smoothscroll cpo+=n number showbreak=^^ breakindent foldcolumn=2')
+    command('set conceallevel=2 concealcursor=n')
+    fn.setline(1, fn.range(1, 32))
+    fn.setline(22, { ('a'):rep(205), ('X'):rep(33), '24Y' })
+    command('25,29fold')
+    feed('22Gzz8<C-E>')
+    command('redraw!')
+    command('sign define test text=*')
+    command([[autocmd WinScrolled * ++once call sign_place(1, '', 'test', bufnr(), {'lnum': 26})]])
+    feed('<C-E>')
+    eq('Y', fn.screenstring(8, 11))
+  end)
 end)
 
 describe('scrolloffpad', function()

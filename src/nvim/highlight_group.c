@@ -2296,6 +2296,10 @@ void highlight_changed(void)
   int id_S = -1;
   int id_SNC = 0;
 
+  // A highlight change during redraw need not schedule another redraw.
+  FOR_ALL_WINDOWS_IN_TAB(wp, curtab) {
+    wp->w_lines_stale = true;
+  }
   need_highlight_changed = false;
 
   // sentinel value. used when no highlight is active

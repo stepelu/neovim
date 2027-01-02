@@ -3547,5 +3547,7 @@ static int invoke_range_next(win_T *wp, int lnum, colnr_T begin_col, colnr_T col
     new_col = INT_MAX;
   }
 
+  // A provider can switch namespaces for part of a line.
+  wp->w_lines_stale |= win_has_hl_override(wp);
   return new_col;
 }

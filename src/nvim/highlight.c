@@ -470,10 +470,22 @@ void update_ns_hl(int ns_id)
   p->hl_cached = true;
 }
 
+static int win_local_bg_attr(const win_T *wp)
+{
+  return wp == curwin ? wp->w_hl_attr_normal : wp->w_hl_attr_normalnc;
+}
+
+/// A provider can change namespaces without scheduling a redraw.
+/// Even nvim_set_hl_ns_fast(0) bypasses the window's local background.
+bool win_has_hl_override(const win_T *wp)
+{
+  return ns_hl_active > 0 || (ns_hl_fast >= 0 && win_local_bg_attr(wp) != 0);
+}
+
 int win_bg_attr(win_T *wp)
 {
   if (ns_hl_fast < 0) {
-    int local = (wp == curwin) ? wp->w_hl_attr_normal : wp->w_hl_attr_normalnc;
+    int local = win_local_bg_attr(wp);
     if (local) {
       return local;
     }

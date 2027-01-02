@@ -672,6 +672,10 @@ static void decor_range_insert(DecorState *state, DecorRange *range)
 void decor_range_add_virt(DecorState *state, int start_row, int start_col, int end_row, int end_col,
                           DecorVirtText *vt, bool owned)
 {
+  // plines_win() cannot account for ephemeral inline text.
+  if (owned && vt->pos == kVPosInline && state->win->w_p_wrap) {
+    state->win->w_lines_stale = true;
+  }
   bool is_lines = vt->flags & kVTIsLines;
   DecorRange range = {
     .start_row = start_row, .start_col = start_col, .end_row = end_row, .end_col = end_col,
