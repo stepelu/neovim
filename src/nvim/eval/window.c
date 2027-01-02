@@ -12,6 +12,7 @@
 #include "nvim/charset.h"
 #include "nvim/context.h"
 #include "nvim/cursor.h"
+#include "nvim/drawscreen.h"
 #include "nvim/errors.h"
 #include "nvim/eval/funcs.h"
 #include "nvim/eval/typval.h"
@@ -824,6 +825,9 @@ void f_winrestview(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
     return;
   }
 
+  const pos_T cursor = curwin->w_cursor;
+  viewstate_T old;
+  save_viewstate(curwin, &old);
   dict_T *dict = argvars[0].vval.v_dict;
   dictitem_T *di;
   if ((di = tv_dict_find(dict, S_LEN("lnum"))) != NULL) {
@@ -836,9 +840,8 @@ void f_winrestview(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
     curwin->w_cursor.coladd = (colnr_T)tv_get_number(&di->di_tv);
   }
   if ((di = tv_dict_find(dict, S_LEN("topline"))) != NULL) {
-    linenr_T const prev_topline = curwin->w_topline;
     set_topline(curwin, (linenr_T)tv_get_number(&di->di_tv));  // A folded line: its fold start.
-    if (curwin->w_topline != prev_topline) {
+    if (curwin->w_topline != old.vs_topline) {
       curwin->w_skipcol = 0;  // Keep the skipcol only when the topline didn't change.
     }
   }
@@ -861,7 +864,6 @@ void f_winrestview(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
 
   // The dict may name positions beyond the buffer.
   check_cursor(curwin);
-  changed_window_setting(curwin);
   if (curwin->w_topline <= 0) {
     curwin->w_topline = 1;
   }
@@ -869,6 +871,25 @@ void f_winrestview(typval_T *argvars, typval_T *rettv, EvalFuncData fptr)
     curwin->w_topline = curbuf->b_ml.ml_line_count;
   }
   check_topfill(curwin, true);
+
+  // The cursor may have been positioned using a temporary view. Recheck
+  // the bounds, but keep the displayed rows if the view hasn't changed.
+  if ((curwin->w_redr_type <= UPD_VALID || curwin->w_redr_type == UPD_REDRAW_TOP)
+      && !curwin->w_lines_stale && !curwin->w_redr_topline
+      && equalpos(cursor, curwin->w_cursor)
+      && curwin->w_topline == old.vs_topline && curwin->w_leftcol == old.vs_leftcol
+      && curwin->w_topfill == 0 && old.vs_topfill == 0
+      && curwin->w_skipcol == 0 && old.vs_skipcol == 0) {
+    changed_line_abv_curs_win(curwin);
+    invalidate_botline_win(curwin);
+    curwin->w_redr_status = true;
+    curwin->w_hl_needs_update = true;
+    // Redraw the top line separately from any pending match highlights.
+    curwin->w_upd_rows = 1;
+    redraw_later(curwin, UPD_REDRAW_TOP);
+  } else {
+    changed_window_setting(curwin);
+  }
 }
 
 /// "winsaveview()" function

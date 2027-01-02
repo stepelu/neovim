@@ -108,7 +108,7 @@ function M.get(pos, opts)
         '\\V' .. open,
         '',
         '\\V' .. close,
-        char == open and 'W' or 'bW',
+        char == open and 'nW' or 'nbW',
         skip,
         char == open and bot or top,
         opts.timeout or 0

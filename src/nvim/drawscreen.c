@@ -1725,9 +1725,9 @@ retry:
   wp->w_redraw_bot = 0;
   search_hl_has_cursor_lnum = 0;
 
-  // When only displaying the lines at the top, set top_end.  Used when
-  // window has scrolled down for msg_scrolled.
-  if (type == UPD_REDRAW_TOP) {
+  // Redraw the top of the window separately from any pending highlights.
+  const bool redraw_first = type == UPD_REDRAW_TOP;
+  if (redraw_first) {
     int j = 0;
     for (int i = 0; i < wp->w_lines_valid; i++) {
       j += wp->w_lines[i].wl_size;
@@ -2153,6 +2153,11 @@ retry:
       }
     }
 
+    // A provider may have invalidated cached rows while drawing.
+    if (redraw_first && (wp->w_lines_stale || wp->w_redraw_top != 0 || need_highlight_changed)) {
+      wp->w_lines_valid = idx;
+    }
+
     // Update a line when it is in an area that needs updating, when it
     // has changes or w_lines[idx] is invalid.
     // "bot_start" may be halfway a wrapped line after using
@@ -2476,7 +2481,7 @@ redr_statuscol:
 
   wp->w_last_cursor_lnum_rnu = wp->w_p_rnu ? wp->w_cursor.lnum : 0;
 
-  wp->w_lines_valid = scroll_top ? idx : MAX(wp->w_lines_valid, idx);
+  wp->w_lines_valid = (scroll_top || redraw_first) ? idx : MAX(wp->w_lines_valid, idx);
 
   wp->w_display_tick = display_tick;
 
@@ -2502,12 +2507,13 @@ redr_statuscol:
   wp->w_empty_rows = 0;
   wp->w_filler_rows = 0;
   if (!eof && !didline) {
+    const int fill = lnum == wp->w_topline ? 0 : win_get_fill(wp, lnum);
     int at_attr = hl_combine_attr(win_bg_attr(wp), win_hl_attr(wp, HLF_AT));
     if (lnum == wp->w_topline) {
       // Single line that does not fit!
       // Don't overwrite it, it can be edited.
       wp->w_botline = lnum + 1;
-    } else if (win_get_fill(wp, lnum) >= wp->w_view_height - srow) {
+    } else if (fill >= wp->w_view_height - srow) {
       // The row only contains filler. Don't reuse it as a complete line.
       if (wp->w_redr_topline) {
         wp->w_lines_valid = idx - 1;
@@ -2533,6 +2539,10 @@ redr_statuscol:
       set_empty_rows(wp, srow);
       wp->w_botline = lnum;
     } else {
+      // Scrolling may reveal filler that was replaced by '@' rows.
+      if (fill > 0) {
+        wp->w_lines_valid = idx - 1;
+      }
       win_draw_end(wp, wp->w_p_fcs_chars.lastline, true, srow,
                    wp->w_view_height, HLF_AT);
       set_empty_rows(wp, srow);
@@ -2567,7 +2577,7 @@ redr_statuscol:
       lastline = MIN(lastline, mid_start);
     }
     // if (mod_bot > buf->b_ml.ml_line_count + 1) {
-    if (scroll_top || mod_bot > buf->b_ml.ml_line_count) {
+    if (scroll_top || redraw_first || mod_bot > buf->b_ml.ml_line_count) {
       lastline = 0;
     }
 
