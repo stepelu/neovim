@@ -3844,6 +3844,32 @@ describe('TUI', function()
     ]])
   end)
 
+  it('scrolls a one-column float without moving adjacent text', function()
+    local screen = tt.setup_child_nvim({
+      '-u',
+      'NONE',
+      '-i',
+      'NONE',
+      '-c',
+      'set laststatus=0 nowrap scrolloff=0 noruler noshowcmd',
+      '-c',
+      'highlight! link NormalFloat Normal',
+      '-c',
+      [[call setline(1, map(range(1, 9), 'repeat(v:val, 9)'))]],
+      '-c',
+      [[call nvim_open_win(0, v:true, #{relative:'editor', row:3, col:4, width:1, height:5})]],
+    }, {
+      extra_rows = 4,
+      env = vim.tbl_extend('force', env_notermguicolors, {
+        TERM = 'xterm-256color',
+        TERM_PROGRAM = '',
+      }),
+    })
+    screen:expect({ any = '4444%^14444' })
+    feed_data('\005') -- CTRL-E
+    screen:expect({ any = '4444%^24444' })
+  end)
+
   it("float is still highlighted with 'winblend' over uninitialized cells #34360", function()
     write_file(
       'Xblend.lua',
