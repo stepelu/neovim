@@ -1344,7 +1344,7 @@ static void normal_check_folds(NormalState *s)
   }
 }
 
-static void normal_redraw(NormalState *s)
+static void normal_redraw(proftime_T deadline)
 {
   // Before redrawing, make sure w_topline is correct, and w_leftcol
   // if lines don't wrap, and w_skipcol if lines wrap.
@@ -1389,7 +1389,14 @@ static void normal_redraw(NormalState *s)
   msg_didany = false;  // reset lines_left in msg_start()
   may_clear_sb_text();  // clear scroll-back text on next msg
 
-  setcursor();
+  // Check redrawing() only once. It can poll for input with 'lazyredraw'.
+  if (redrawing()) {
+    setcursor_mayforce(curwin, true);
+    // A provider or a cursor adjustment may have requested another redraw.
+    if (!must_redraw && profile_passed_limit(deadline)) {
+      ui_flush_frame();
+    }
+  }
 }
 
 /// Function executed before each iteration of normal mode.
@@ -1429,6 +1436,9 @@ static int normal_check(VimState *state)
     update_topline(curwin);
     validate_cursor(curwin);
 
+    // Include callbacks and drawing when input keeps the main loop busy.
+    const proftime_T deadline = reg_executing || !ui_active() ? 0 : ui_frame_deadline();
+
     normal_check_cursor_moved(s);
     normal_check_text_changed(s);
     normal_check_window_scrolled(s);
@@ -1449,7 +1459,7 @@ static int normal_check(VimState *state)
     }
 
     normal_check_folds(s);
-    normal_redraw(s);
+    normal_redraw(deadline);
     do_redraw = false;
 
     // Now that we have drawn the first screen all the startup stuff

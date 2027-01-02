@@ -503,12 +503,17 @@ describe('smoothscroll', function()
     feed('j')
     screen:expect_unchanged()
     -- moving cursor down - whole bottom line shows
-    feed('<C-E>j')
-    screen:expect_unchanged()
+    local bottom = screen:get_snapshot().grid
+    feed('<C-E>')
+    screen:expect({ any = '{1:@ +' })
+    feed('j')
+    screen:expect(bottom)
     feed('G')
     screen:expect_unchanged()
-    feed('4<C-Y>G')
-    screen:expect_unchanged()
+    feed('4<C-Y>')
+    screen:expect({ any = '{1:<<<}e text with some' })
+    feed('G')
+    screen:expect(bottom)
     -- moving cursor up right after the <<< marker - no need to show whole line
     feed('2gj3l2k')
     screen:expect([[
@@ -622,8 +627,11 @@ describe('smoothscroll', function()
                                               |
     ]])
     -- 'scrolloff' set to 2, scrolling down, cursor moves screen line up
-    feed('<C-E>gj<C-Y>')
-    screen:expect_unchanged()
+    local centered = screen:get_snapshot().grid
+    feed('<C-E>')
+    screen:expect({ any = 'f text wi%^th lots' })
+    feed('gj<C-Y>')
+    screen:expect(centered)
     -- 'scrolloff' set to 0, move cursor down one line. Cursor should move properly,
     -- and since this is a really long line, it will be put on top of the screen.
     exec('set scrolloff=0')
@@ -670,8 +678,11 @@ describe('smoothscroll', function()
     -- Currently visible lines were replaced, test that the lines and cursor
     -- are correctly displayed.
     screen:expect_unchanged()
-    feed('3Gztj')
-    screen:expect_unchanged()
+    local bottom = screen:get_snapshot().grid
+    feed('3Gzt')
+    screen:expect({ any = '%^Line with lots' })
+    feed('j')
+    screen:expect(bottom)
     -- Repeat the step but this time start it when the line is smooth-scrolled by
     -- one line. This tests that the offset calculation is still correct and
     -- still end up scrolling down to the next line with cursor at bottom of

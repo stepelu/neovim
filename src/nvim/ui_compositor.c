@@ -282,6 +282,19 @@ void ui_comp_raise_grid(ScreenGrid *grid, size_t new_index)
   }
 }
 
+/// Returns the new layer index if moving the cursor would raise a grid.
+size_t ui_comp_cursor_raise_index(const ScreenGrid *grid)
+{
+  if (grid->comp_index == 0) {
+    return 0;
+  }
+  size_t index = kv_size(layers) - 1;
+  while (index > 1 && kv_A(layers, index)->zindex > grid->zindex) {
+    index--;
+  }
+  return index > grid->comp_index ? index : 0;
+}
+
 void ui_comp_grid_cursor_goto(Integer grid_handle, Integer r, Integer c)
 {
   if (!ui_comp_set_grid((int)grid_handle)) {
@@ -292,16 +305,9 @@ void ui_comp_grid_cursor_goto(Integer grid_handle, Integer r, Integer c)
 
   // TODO(bfredl): maybe not the best time to do this, for efficiency we
   // should configure all grids before entering win_update()
-  if (curgrid != &default_grid) {
-    size_t new_index = kv_size(layers) - 1;
-
-    while (new_index > 1 && kv_A(layers, new_index)->zindex > curgrid->zindex) {
-      new_index--;
-    }
-
-    if (curgrid->comp_index < new_index) {
-      ui_comp_raise_grid(curgrid, new_index);
-    }
+  const size_t new_index = ui_comp_cursor_raise_index(curgrid);
+  if (new_index) {
+    ui_comp_raise_grid(curgrid, new_index);
   }
 
   // The cursor can be off screen in a fixed float or with 'writedelay'.

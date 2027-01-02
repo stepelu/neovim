@@ -130,6 +130,8 @@ PERFORMANCE
 • Diagnostic highlights update faster when editing with multiple cursors.
 • |matchparen| is faster with |treesitter-highlight| if there are many brackets.
 • Scrolling wrapped lines with 'smoothscroll' redraws fewer rows.
+• Nvim can show intermediate frames while processing queued Normal and Visual
+  mode commands.
 
 PLUGINS
 
