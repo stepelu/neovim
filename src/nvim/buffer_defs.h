@@ -1309,6 +1309,8 @@ struct window_S {
   bool w_redr_status;               // if true statusline/winbar must be redrawn
   bool w_redr_border;               // if true border must be redrawn
   bool w_redr_statuscol;            // if true 'statuscolumn' must be redrawn
+  bool w_redr_topline;              // recheck the top line before reusing rows below it
+  bool w_lines_stale;               // cached rows may need a full redraw
   disptick_T w_display_tick;        // when window was last drawn.
 
   // remember what is shown in the 'statusline'-format elements

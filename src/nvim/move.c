@@ -112,7 +112,7 @@ static void comp_botline(win_T *wp)
   bool use_cache = redrawing()
                    && !wp->w_buffer->b_mod_set
                    && dollar_vcol == -1
-                   && wp->w_skipcol == 0
+                   && !wp->w_redr_topline && wp->w_skipcol == 0
                    && !win_may_fill(wp)
                    && wp->w_lines_valid > 0
                    && wp->w_lines[0].wl_lnum <= wp->w_topline;
@@ -787,7 +787,7 @@ void validate_cursor(win_T *wp)
 static void curs_rows(win_T *wp)
 {
   // Check if wp->w_lines[].wl_size is invalid
-  bool all_invalid = (!redrawing()
+  bool all_invalid = (!redrawing() || wp->w_redr_topline
                       || wp->w_lines_valid == 0
                       || wp->w_lines[0].wl_lnum > wp->w_topline);
   int i = 0;
@@ -961,6 +961,7 @@ void curs_columns(win_T *wp, int may_scroll)
   }
 
   // Compute the number of virtual columns.
+  const colnr_T prev_virtcol = wp->w_virtcol;
   if (wp->w_cline_folded) {
     // In a folded line the cursor is always in the first column
     startcol = wp->w_virtcol = endcol = wp->w_leftcol;
@@ -1163,7 +1164,7 @@ void curs_columns(win_T *wp, int may_scroll)
     extra = (prev_skipcol - wp->w_skipcol) / width2;
     // TODO(bfredl): this is very suspicious when not called by win_update()
     // We should not randomly alter screen state outside of update_screen() :(
-    if (wp->w_grid.target
+    if (!wp->w_redr_topline && wp->w_grid.target
         // A window due for a full redraw is not scrolled: its grid offsets may be stale (e.g. after
         // a resize, until win_grid_alloc()).
         && wp->w_redr_type < UPD_NOT_VALID) {
@@ -1176,6 +1177,10 @@ void curs_columns(win_T *wp, int may_scroll)
     redraw_later(wp, UPD_SOME_VALID);
   }
 
+  // coladvance() can cache the desired column. Redraw if the actual column differs.
+  if (wp->w_virtcol != prev_virtcol) {
+    wp->w_valid &= ~VALID_VIRTCOL;
+  }
   redraw_for_cursorcolumn(wp);
 
   // now w_leftcol and w_skipcol are valid, avoid check_cursor_moved()
@@ -1487,6 +1492,17 @@ void scroll_redraw(int up, linenr_T count)
   redraw_later(curwin, UPD_VALID);
 }
 
+/// Keep the last displayed heights for win_update(), but don't use them
+/// for cursor placement after changing which rows of the top line fit.
+static void redraw_topline(win_T *wp)
+{
+  wp->w_redr_topline = true;
+  wp->w_redr_status = true;
+  wp->w_hl_needs_update = true;
+  const bool full = Visual.active || wp->w_old_cursor_lnum != 0 || wp->w_lines_stale;
+  redraw_later(wp, full ? UPD_NOT_VALID : UPD_VALID);
+}
+
 /// Scroll a window down by "line_count" logical lines.  "CTRL-Y"
 ///
 /// @param line_count number of lines to scroll
@@ -1526,7 +1542,7 @@ bool scrolldown(win_T *wp, linenr_T line_count, int byfold)
       } else {
         wp->w_skipcol -= width1;
       }
-      redraw_later(wp, UPD_NOT_VALID);
+      redraw_topline(wp);
       done++;
     } else if (can_fill) {
       wp->w_topfill++;
@@ -1556,7 +1572,7 @@ bool scrolldown(win_T *wp, linenr_T line_count, int byfold)
           if (size > width1) {
             wp->w_skipcol = width1;
             size -= width1;
-            redraw_later(wp, UPD_NOT_VALID);
+            redraw_topline(wp);
           }
           while (size > width2) {
             wp->w_skipcol += width2;
@@ -1708,9 +1724,7 @@ bool scrollup(win_T *wp, linenr_T line_count, bool byfold)
     }
 
     if (prev_skipcol > 0 || wp->w_skipcol > 0) {
-      // need to redraw more, because wl_size of the (new) topline may
-      // now be invalid
-      redraw_later(wp, UPD_NOT_VALID);
+      redraw_topline(wp);
     }
   } else {
     wp->w_topline += line_count;
