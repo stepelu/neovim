@@ -38,6 +38,7 @@
 #include "nvim/os/os.h"
 #include "nvim/os/os_defs.h"
 #include "nvim/os/time.h"
+#include "nvim/profile.h"
 #include "nvim/state_defs.h"
 #include "nvim/strings.h"
 #include "nvim/ui.h"
@@ -62,6 +63,7 @@ static size_t ui_count = 0;
 static int ui_mode_idx = SHAPE_IDX_N;
 static int cursor_row = 0, cursor_col = 0;
 static bool pending_cursor_update = false;
+static proftime_T frame_deadline = 0;
 static int busy = 0;
 static bool pending_mode_info_update = false;
 static bool pending_mode_update = false;
@@ -551,8 +553,41 @@ int ui_current_col(void)
   return cursor_col;
 }
 
+/// Starts timing a frame on demand. Ordinary UI flushes reset the budget,
+/// including those before waiting for input.
+proftime_T ui_frame_deadline(void)
+{
+  if (!frame_deadline) {
+    frame_deadline = profile_setlimit(8);  // ~120 Hz.
+  }
+  return frame_deadline;
+}
+
+/// Flushes a completed frame without changing the effect of queued commands.
+void ui_flush_frame(void)
+{
+  // Don't queue a refresh ahead of work scheduled by the next command.
+  if (pending_ui_refresh) {
+    return;
+  }
+
+  // Placing a float or raising it for the cursor affects mouse hit testing.
+  for (win_T *wp = lastwin; wp && wp->w_floating; wp = wp->w_prev) {
+    const ScreenGrid *grid = &wp->w_grid_alloc;
+    if (wp->w_pos_changed || grid->pending_comp_index_update
+        || (pending_cursor_update && grid->handle == cursor_grid_handle
+            && ui_comp_cursor_raise_index(grid))) {
+      return;
+    }
+  }
+
+  ui_flush();
+  ui_frame_deadline();  // Include the next command unless we wait for input.
+}
+
 void ui_flush(void)
 {
+  frame_deadline = 0;
   assert(!ui_client_channel_id);
   if (!ui_active()) {
     return;
