@@ -14,6 +14,7 @@
 #include "nvim/cursor.h"
 #include "nvim/decoration.h"
 #include "nvim/diff.h"
+#include "nvim/drawline.h"
 #include "nvim/drawscreen.h"
 #include "nvim/eval.h"
 #include "nvim/eval/typval.h"
@@ -671,6 +672,7 @@ bool do_mouse(oparg_T *oap, int c, int dir, int count, bool fixindent)
   }
 
   // JUMP!
+  const bool keep_focus = jump_flags & MOUSE_FOCUS;
   int old_active = Visual.active;
   pos_T save_cursor = curwin->w_cursor;
 
@@ -732,6 +734,14 @@ bool do_mouse(oparg_T *oap, int c, int dir, int count, bool fixindent)
       click_defs = wp->w_winbar_click_defs;
       click_defs_size = wp->w_winbar_click_defs_size;
     } else if (in_statuscol) {
+      // Resolve the click if jump_to_mouse() skipped it or used another
+      // window. Otherwise keep the row from before the cursor moved, as
+      // moving the cursor can change which lines are concealed.
+      if (wp != curwin || keep_focus) {
+        int col = click_col;
+        linenr_T line;
+        mouse_comp_pos(wp, &click_row, &col, &line);
+      }
       if (wp->w_p_rl) {
         click_col = wp->w_view_width - click_col - 1;
       }
@@ -1812,24 +1822,23 @@ bool mouse_comp_pos(win_T *win, int *rowp, int *colp, linenr_T *lnump)
   int diff_fill = diff_check_fill(win, lnum);
   int skip_fill = lnum == win->w_topline ? virt_lines + diff_fill - win->w_topfill : 0;
 
-  // Compute v:virt/lnum as it was when the statuscolmn was drawn. Used to fetch
+  // Compute v:virt/lnum as it was when the statuscolumn was drawn. Used to fetch
   // the click definition for this row from w_statuscol_click_defs, and so that
   // it is available in 'statuscolumn' click handlers.
+  linenr_T stc_lnum = lnum;
   int virtnum = row - (virt_lines + diff_fill - skip_fill);
-  if (row < virt_below - skip_fill) {
-    // Clicking a "below" virtual line should interact with the line above,
-    // rather than the next line to which it is attached in the decor/draw sense.
-    lnum--;
-    int virt_below_prev = 0;
-    int virt_lines_prev = decor_virt_lines(win, lnum - 1, lnum, &virt_below_prev, NULL, true);
-    int diff_fill_prev = diff_check_fill(win, lnum - 1);
-    virtnum = -row - 1 - virt_lines_prev - diff_fill_prev + virt_below_prev;
-  } else if (row < virt_lines + diff_fill - skip_fill) {
-    virtnum = -row;
+  if (virtnum < 0) {
+    int prev_above = -1;
+    virtnum = statuscol_filler(win, &stc_lnum, row + MAX(0, skip_fill), virt_lines, virt_below,
+                               &prev_above);
   }
-  set_vim_var_nr(VV_LNUM, lnum);
+  set_vim_var_nr(VV_LNUM, stc_lnum);
   set_vim_var_nr(VV_VIRTNUM, virtnum);
 
+  // A virtual line below the previous line belongs to that line for clicks in the text.
+  if (row < virt_below - skip_fill) {
+    lnum--;
+  }
   row -= virt_lines + diff_fill - skip_fill;
 
   // Mouse row reached, adjust lnum for concealed lines.

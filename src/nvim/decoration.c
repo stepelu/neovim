@@ -98,7 +98,12 @@ void decor_redraw(buf_T *buf, int row1, int row2, int col1, DecorInline decor)
     while (vt) {
       bool below = (vt->flags & kVTIsLines) && !(vt->flags & kVTLinesAbove);
       linenr_T vt_lnum = row1 + 1 + below;
-      redraw_buf_line_later(buf, vt_lnum, true);
+      if ((vt->flags & kVTLinesAbove) && vt_lnum <= buf->b_ml.ml_line_count) {
+        // The number of lines above also affects v:virtnum below this line.
+        redraw_buf_range_later(buf, vt_lnum, vt_lnum + 1);
+      } else {
+        redraw_buf_line_later(buf, vt_lnum, true);
+      }
       if (vt->flags & kVTIsLines || vt->pos == kVPosInline) {
         // changed_lines_redraw_buf(buf, vt_lnum, vt_lnum + 1, 0);
         colnr_T vt_col = vt->flags & kVTIsLines ? 0 : col1;
@@ -123,7 +128,8 @@ void decor_redraw_sh(buf_T *buf, int row1, int row2, DecorSignHighlight sh)
   if (sh.hl_id || (sh.url != NULL)
       || (sh.flags & (kSHIsSign | kSHSpellOn | kSHSpellOff | kSHConceal | kSHConcealOff))) {
     if (row2 >= row1) {
-      redraw_buf_range_later(buf, row1 + 1, row2 + 1);
+      // The next line draws filler with this sign's number highlight.
+      redraw_buf_range_later(buf, row1 + 1, row2 + 1 + (sh.number_hl_id > 0));
       if (sh.flags & (kSHConceal | kSHConcealOff)) {
         // Extmark-conceal may change the height of the lines.
         changed_lines_invalidate_buf(buf, row1 + 1, 0, row2 + 2, 0);
